@@ -1,3 +1,11 @@
+export const isElectron = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  return (
+    /Electron\//i.test(navigator.userAgent) ||
+    Boolean((window as unknown as { process?: { versions?: { electron?: string } } }).process?.versions?.electron)
+  );
+};
+
 export const isSupported = (): boolean => {
   return typeof window !== 'undefined'
     && 'documentPictureInPicture' in window

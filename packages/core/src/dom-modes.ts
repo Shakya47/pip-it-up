@@ -14,6 +14,8 @@ export interface MoveModeDeps {
    * When omitted, unusable-origin teardown leaves `contentEl` in the PiP document and logs a warning.
    */
   getFallbackParent?: () => HTMLElement | undefined;
+  /** Where to mount the content in the PiP document. Default: its `<body>`. */
+  mountTarget?: HTMLElement;
 }
 
 export const applyMoveMode = (
@@ -21,7 +23,7 @@ export const applyMoveMode = (
   contentEl: HTMLElement,
   deps: MoveModeDeps,
 ): (() => void) => {
-  const { getOriginEl, reserveSpace, getFallbackParent } = deps;
+  const { getOriginEl, reserveSpace, getFallbackParent, mountTarget } = deps;
 
   // Reservation writes inline sizes on the origin and the content while the content is away. The
   // values that were there before are saved and put back on close, so an inline size the app set
@@ -54,7 +56,7 @@ export const applyMoveMode = (
     contentEl.style.height = `${rect.height}px`;
   }
 
-  pipWindow.document.body.appendChild(contentEl);
+  (mountTarget ?? pipWindow.document.body).appendChild(contentEl);
 
   return () => {
     let origin: HTMLElement | undefined;
@@ -104,8 +106,8 @@ export const applyMoveMode = (
  * Note: Clone mode is only available via the vanilla `createPip()` API.
  * The React `<PipWrapper>` always uses portal mode internally.
  */
-export const applyCloneMode = (pipWindow: Window, contentEl: HTMLElement) => {
+export const applyCloneMode = (pipWindow: Window, contentEl: HTMLElement, mountTarget?: HTMLElement) => {
   const clone = contentEl.cloneNode(true);
-  pipWindow.document.body.appendChild(clone);
+  (mountTarget ?? pipWindow.document.body).appendChild(clone);
   return () => { clone.parentNode?.removeChild(clone); };
 };

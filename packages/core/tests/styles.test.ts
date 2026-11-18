@@ -70,4 +70,41 @@ describe('styles', () => {
 
     cleanup();
   });
+
+  describe('<base href> injection', () => {
+    const makeDoc = () => {
+      const head = document.createElement('head');
+      return {
+        head,
+        body: document.createElement('body'),
+        documentElement: document.createElement('html'),
+        createElement: (tag: string) => document.createElement(tag),
+        querySelector: (sel: string) => head.querySelector(sel),
+      };
+    };
+
+    it('adds one <base> pointing at the opener origin, even when both copy paths run', () => {
+      const doc = makeDoc();
+      copyStylesOnce({ document: doc } as any);
+      const stop = startStylesSync({ document: doc } as any);
+
+      const bases = doc.head.querySelectorAll('base');
+      expect(bases.length).toBe(1);
+      expect(bases[0].getAttribute('href')).toBe(`${window.location.origin}/`);
+      stop();
+    });
+
+    it('skips <base> when the opener origin is opaque ("null", e.g. file:// in Electron)', () => {
+      const doc = makeDoc();
+      vi.stubGlobal('location', { ...window.location, origin: 'null' });
+      try {
+        copyStylesOnce({ document: doc } as any);
+        const stop = startStylesSync({ document: doc } as any);
+        expect(doc.head.querySelector('base')).toBeNull();
+        stop();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
 });

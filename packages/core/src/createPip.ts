@@ -1,4 +1,5 @@
-import { isSupported, isVideoPipSupported, isWebkitPipSupported, enterVideoPip, exitVideoPip } from './support';
+import { isSupported, isElectron, isVideoPipSupported, isWebkitPipSupported, enterVideoPip, exitVideoPip } from './support';
+import { detectInheritedTheme } from './theme';
 import { copyStylesOnce, startStylesSync } from './styles';
 import { applyMoveMode, applyCloneMode } from './dom-modes';
 import { startKeyboardBridge } from './keyboard-bridge';
@@ -7,8 +8,9 @@ import { snapshotScrollFocus } from './focus-scroll';
 import { attachFixedSizeGuard } from './fixed-size';
 import { executeFallback, resolveFallbackUrl } from './fallback';
 import { CLOSE_POLL_MS } from './constants';
+import { injectElectronChrome, createFitContentWrapper, startElectronAutoSize } from './electron-chrome';
 import { mergeElements, ELEMENT_SLOTS } from './elements';
-import type { PipOpenErrorCode, PipOptions, PipInstance, PipState, PipElements, ElementPatch, ElementSlot, ElementRegistration, PipTeardownHook } from './types';
+import type { PipOpenErrorCode, PipOptions, PipInstance, PipState, PipElements, ElementPatch, ElementSlot, ElementRegistration, PipTeardownHook, ActivePipTransport } from './types';
 
 const INERT_REGISTRATION: ElementRegistration = Object.freeze({
   released: true,
@@ -35,18 +37,43 @@ const isAbort = (err: unknown): boolean =>
 
 let idCounter = 0;
 
+/** Value of the `data-pip-state` attribute core stamps on the origin and the PiP document. */
+type PipDomState = 'open' | 'closed' | 'opening';
+
 export const createPip = (initOptions: PipOptions = {}): PipInstance => {
   const options = { ...initOptions };
   const id = options.id || `pip-instance-${++idCounter}`;
   
   /**
+   * The one place that decides whether this instance uses the Electron popup transport.
+   * Explicit `transport` wins. With no transport (or 'auto'), Electron is detected at runtime,
+   * because Document PiP windows open but never render there (electron/electron#39633).
+   */
+  const usesElectronTransport = (): boolean => {
+    if (options.transport === 'electron-window') return true;
+    if (options.transport && options.transport !== 'auto') return false;
+    return isElectron();
+  };
+
+  const resolveTargetTransport = (): ActivePipTransport => {
+    if (usesElectronTransport()) return 'electron-window';
+    if (options.transport === 'video-pip') return 'video-pip';
+    if (options.transport === 'document-pip') return 'document-pip';
+    if (isSupported() && !options.forceFallback) return 'document-pip';
+    if (!options.disableVideoPip && (isVideoPipSupported() || isWebkitPipSupported())) return 'video-pip';
+    return 'custom';
+  };
+
+  /**
    * `state.isSupported`: will open() actually DO something for this instance? True with Document
-   * PiP; without it, true when the automatic video fallback applies (exactly one <video> in the
-   * content and a video PiP API) or a usable `fallback` is configured (a function, or 'new-tab'
-   * with a valid fallbackUrl). <PipTrigger>
-   * shows `renderUnsupported` when this is false.
+   * PiP or Electron popup transport; without it, true when the automatic video fallback applies
+   * (exactly one <video> in the content and a video PiP API) or a usable `fallback` is configured:
+   * a function, or 'new-tab' with a valid fallbackUrl. <PipTrigger> shows `renderUnsupported` when this is false.
    */
   const canOpen = (elements: PipElements): boolean => {
+    if (usesElectronTransport()) {
+      return typeof window !== 'undefined' && typeof window.open === 'function';
+    }
     if (isSupported() && !options.forceFallback) return true;
     const video = !options.disableVideoPip ? findSingleVideo(elements.contentEl) : null;
     if (video && (isVideoPipSupported() || isWebkitPipSupported())) return true;
@@ -60,6 +87,7 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
     isOpen: false,
     isSupported: canOpen({}),
     pipWindow: null,
+    transport: resolveTargetTransport(),
   };
 
   const listeners = new Set<() => void>();
@@ -82,18 +110,48 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
   /** The contentEl of the current session, which may differ from the default slot. */
   let sessionContentEl: HTMLElement | undefined;
 
+  const updateDomAttributes = (domState: PipDomState, transport: ActivePipTransport, winInstance: Window | null = state.pipWindow) => {
+    const stamp = (el: Element | null | undefined, theme?: string) => {
+      if (!el || typeof el.setAttribute !== 'function') return;
+      el.setAttribute('data-pip-state', domState);
+      el.setAttribute('data-pip-transport', transport);
+      el.setAttribute('data-pip-anchor-id', id);
+      if (theme) el.setAttribute('data-pip-theme', theme);
+    };
+    // The origin (where the content lives when not in PiP) is the element automation looks at.
+    const targetOrigin = defaultElements.originEl || sessionContentEl || defaultElements.contentEl;
+    if (targetOrigin) {
+      let theme: string | undefined;
+      try {
+        theme = detectInheritedTheme(targetOrigin.ownerDocument ?? window.document);
+      } catch {}
+      stamp(targetOrigin, theme);
+    }
+    if (winInstance && !winInstance.closed && winInstance.document) {
+      try {
+        // data-pip-theme on the PiP root is owned by the styles sync, which tracks opener changes.
+        stamp(winInstance.document.documentElement);
+        stamp(winInstance.document.body);
+      } catch {}
+    }
+  };
+
   const notifyElementListeners = () => {
     elementListeners.forEach((fn) => fn());
   };
 
   const updateState = (newState: Partial<PipState>) => {
     state = { ...state, ...newState };
+    updateDomAttributes(state.isOpen ? 'open' : (isOpening ? 'opening' : 'closed'), state.transport || resolveTargetTransport(), state.pipWindow);
     listeners.forEach((fn) => fn());
   };
 
   const refreshSupport = () => {
     const next = canOpen(defaultElements);
-    if (next !== state.isSupported) updateState({ isSupported: next });
+    const nextTransport = resolveTargetTransport();
+    if (next !== state.isSupported || nextTransport !== state.transport) {
+      updateState({ isSupported: next, transport: nextTransport });
+    }
   };
 
   const commitElements = (next: PipElements) => {
@@ -227,7 +285,7 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
       const pipWindow = state.pipWindow;
       runTeardownHooks(pipWindow);
 
-      if (pipWindow && !pipWindow.closed) {
+      if (pipWindow && typeof pipWindow.close === 'function' && !pipWindow.closed) {
         pipWindow.close();
       }
 
@@ -257,6 +315,7 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
     if (state.isOpen || isOpening) return;
     
     isOpening = true;
+    updateDomAttributes('opening', resolveTargetTransport(), null);
     const token = ++openToken;
     const isStale = () => token !== openToken || destroyed;
     // Once this session is open, a synchronous state subscriber or `onOpen` may close it (and even
@@ -278,9 +337,11 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
     let pipWindow: Window | null = null;
     let enteredVideo: HTMLVideoElement | null = null;
 
+    const isElecTransport = usesElectronTransport();
+
     try {
       const docPipSupported = isSupported();
-      if (!docPipSupported || options.forceFallback) {
+      if (!isElecTransport && (!docPipSupported || options.forceFallback)) {
         const video = !options.disableVideoPip ? findSingleVideo(contentEl) : null;
         const hasVideoPipSupport = isVideoPipSupported() || isWebkitPipSupported();
         let videoError: unknown = null;
@@ -310,7 +371,7 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
           // it again called onOpen twice for one open (e2e safari.md SF4).
           const handleEnter = () => {
             if (state.isOpen) return;
-            updateState({ isOpen: true, pipWindow: null });
+            updateState({ isOpen: true, pipWindow: null, transport: 'video-pip' });
             if (options.onOpen) options.onOpen(window);
           };
           const handleLeave = () => {
@@ -333,7 +394,7 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
           video.addEventListener('webkitbeginfullscreen', handleEnter, { signal });
           video.addEventListener('webkitendfullscreen', handleLeave, { signal });
 
-          updateState({ isOpen: true, pipWindow: null });
+          updateState({ isOpen: true, pipWindow: null, transport: 'video-pip' });
           sessionOpened = true;
           if (sessionEnded()) return;
           isOpening = false;
@@ -366,7 +427,7 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
         const fallbackCleanup = executeFallback(fallback, options, contentEl, originEl);
         if (fallbackCleanup) disposers.push(fallbackCleanup);
 
-        updateState({ isOpen: true, pipWindow: null });
+        updateState({ isOpen: true, pipWindow: null, transport: 'custom' });
         sessionOpened = true;
         if (sessionEnded()) return;
         isOpening = false;
@@ -413,13 +474,42 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
       const width = reqWidth || 900;
       const height = reqHeight || 600;
 
-      pipWindow = await window.documentPictureInPicture!.requestWindow({
-        width,
-        height,
-        disallowReturnToOpener: options.disallowReturnToOpener,
-        preferInitialWindowPlacement: options.preferInitialWindowPlacement,
-      });
+      if (isElecTransport) {
+        const features = [
+          'popup=yes',
+          `width=${width}`,
+          `height=${height}`,
+          'menubar=no',
+          'toolbar=no',
+          'location=no',
+          'status=no',
+          'pipitup=true',
+        ].join(',');
+        // window.open is justified here (CONTRIBUTING #1): it is the only way to get a same-origin
+        // window in Electron that actually renders. The URL is the constant 'about:blank' (no
+        // user input), and the frame name 'pip-it-up-<id>' is how the main-process
+        // registerPipItUpWindowHandler recognises this popup. Listed in docs/csp-and-trusted-types.md.
+        pipWindow = window.open('about:blank', `pip-it-up-${id}`, features);
+        if (!pipWindow) {
+          // ERR_WINDOW_CLOSED (not a new code): adding a member to the public PipOpenErrorCode union
+          // would break consumers' exhaustive switches. The message says what happened.
+          throw pipError('ERR_WINDOW_CLOSED', 'the popup window was blocked. Check popup permissions.');
+        }
+      } else {
+        pipWindow = await window.documentPictureInPicture!.requestWindow({
+          width,
+          height,
+          disallowReturnToOpener: options.disallowReturnToOpener,
+          preferInitialWindowPlacement: options.preferInitialWindowPlacement,
+        });
+      }
       const win = pipWindow;
+
+      try {
+        if (win.document?.documentElement && typeof win.document.documentElement.setAttribute === 'function') {
+          win.document.documentElement.setAttribute('data-pip-theme', detectInheritedTheme(window.document));
+        }
+      } catch {}
 
       if (isStale()) throw abortError();
 
@@ -469,9 +559,20 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
         copyStylesOnce(win);
       }
 
+      // Electron auto-sizing measures a fit-content wrapper the content is mounted into.
+      // Pushed before the DOM-mode disposer so (LIFO) it is removed after the content moves back.
+      const autoSize = isElecTransport && !options.fixedSize && !!contentEl && typeof ResizeObserver !== 'undefined';
+      let mountTarget: HTMLElement | undefined;
+      if (autoSize) {
+        const wrapper = createFitContentWrapper(win);
+        mountTarget = wrapper.el;
+        disposers.push(wrapper.dispose);
+      }
+
       if (contentEl && mode === 'move') {
         const reserveSpace = options.reserveSpace !== false;
         disposers.push(applyMoveMode(win, contentEl, {
+          mountTarget,
           // An origin passed to open() wins for this session. Otherwise the live default slot, not
           // a captured value, so an origin registered while the window is open is honoured.
           getOriginEl: () => callOriginEl ?? defaultElements.originEl,
@@ -479,7 +580,20 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
           reserveSpace,
         }));
       } else if (contentEl && mode === 'clone') {
-        disposers.push(applyCloneMode(win, contentEl));
+        disposers.push(applyCloneMode(win, contentEl, mountTarget));
+      }
+
+      if (isElecTransport) {
+        const dragHeader = options.electron?.dragHeader !== false;
+        injectElectronChrome(win, {
+          dragHeader,
+          title: options.electron?.dragHeaderTitle ?? (window.document?.title || 'Picture-in-Picture'),
+          onClose: () => close(),
+          signal: sessionController.signal,
+        });
+        if (autoSize && mountTarget) {
+          disposers.push(startElectronAutoSize(win, mountTarget, { dragHeader }));
+        }
       }
 
       if (options.pipBodyStyles !== false) {
@@ -513,7 +627,11 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
         disposers.push(attachFixedSizeGuard(win, width, height));
       }
 
-      updateState({ isOpen: true, pipWindow: win });
+      updateState({
+        isOpen: true,
+        pipWindow: win,
+        transport: isElecTransport ? 'electron-window' : 'document-pip',
+      });
       sessionOpened = true;
       // A subscriber closed it: close() already ran the hooks, the disposers and onClose.
       if (sessionEnded()) return;
@@ -549,7 +667,7 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
       try {
         if (pipWindow) {
           runTeardownHooks(pipWindow);
-          if (!pipWindow.closed) pipWindow.close();
+          if (typeof pipWindow.close === 'function' && !pipWindow.closed) pipWindow.close();
         }
         if (enteredVideo) exitVideoPip(enteredVideo).catch(() => {});
         cleanup();

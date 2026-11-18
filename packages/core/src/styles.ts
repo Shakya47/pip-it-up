@@ -1,3 +1,25 @@
+import { detectInheritedTheme } from './theme';
+
+/**
+ * Adds `<base href="<opener origin>/">` to the PiP head so relative asset URLs resolve
+ * against the opener (needed for `about:blank` popups). Skipped when a `<base>` already
+ * exists, or when the origin is opaque: under `file://` (common in Electron) and sandboxed
+ * frames `location.origin` is the string "null", which would produce `<base href="null/">`.
+ */
+const injectBaseHref = (pipDoc: Document) => {
+  const origin = window.location?.origin;
+  if (!origin || origin === 'null') return;
+  if (typeof pipDoc.querySelector !== 'function' || typeof pipDoc.createElement !== 'function') return;
+  if (pipDoc.querySelector('base')) return;
+  const base = pipDoc.createElement('base');
+  base.href = `${origin}/`;
+  if (typeof pipDoc.head.prepend === 'function') {
+    pipDoc.head.prepend(base);
+  } else {
+    pipDoc.head.appendChild(base);
+  }
+};
+
 /**
  * Clones every `link[rel="stylesheet"]` and `style` from the opener into the PiP document.
  *
@@ -21,13 +43,21 @@ export const copyStylesOnce = (pipWindow: Window) => {
   const pipDoc = pipWindow.document;
   const openerDoc = window.document;
 
-  const stylesheets = Array.from(openerDoc.querySelectorAll('link[rel="stylesheet"], style'));
-  for (const sheet of stylesheets) {
-    pipDoc.head.appendChild(sheet.cloneNode(true));
+  if (pipDoc.head) {
+    injectBaseHref(pipDoc);
+
+    const stylesheets = Array.from(openerDoc.querySelectorAll('link[rel="stylesheet"], style'));
+    for (const sheet of stylesheets) {
+      pipDoc.head.appendChild(sheet.cloneNode(true));
+    }
   }
 
-  syncAttrs(openerDoc.documentElement, pipDoc.documentElement);
-  syncAttrs(openerDoc.body, pipDoc.body);
+  if (pipDoc.documentElement && openerDoc.documentElement) {
+    syncAttrs(openerDoc.documentElement, pipDoc.documentElement);
+  }
+  if (pipDoc.body && openerDoc.body) {
+    syncAttrs(openerDoc.body, pipDoc.body);
+  }
 };
 
 const syncAttrs = (source: HTMLElement, target: HTMLElement) => {
@@ -38,6 +68,10 @@ const syncAttrs = (source: HTMLElement, target: HTMLElement) => {
       target.setAttribute(attr.name, attr.value);
     }
   }
+  if (target.tagName === 'HTML' || target === target.ownerDocument?.documentElement) {
+    const theme = detectInheritedTheme(source.ownerDocument);
+    target.setAttribute('data-pip-theme', theme);
+  }
 };
 
 // See copyStylesOnce JSDoc above for style copying invariants, Consequence 1 (fetch twice), and Consequence 2 (CSS replication).
@@ -47,15 +81,23 @@ export const startStylesSync = (pipWindow: Window): (() => void) => {
   const openerDoc = window.document;
   const nodeMap = new WeakMap<Node, Node>();
 
-  const stylesheets = Array.from(openerDoc.querySelectorAll('link[rel="stylesheet"], style'));
-  for (const sheet of stylesheets) {
-    const clone = sheet.cloneNode(true);
-    nodeMap.set(sheet, clone);
-    pipDoc.head.appendChild(clone);
+  if (pipDoc.head) {
+    injectBaseHref(pipDoc);
+
+    const stylesheets = Array.from(openerDoc.querySelectorAll('link[rel="stylesheet"], style'));
+    for (const sheet of stylesheets) {
+      const clone = sheet.cloneNode(true);
+      nodeMap.set(sheet, clone);
+      pipDoc.head.appendChild(clone);
+    }
   }
 
-  syncAttrs(openerDoc.documentElement, pipDoc.documentElement);
-  syncAttrs(openerDoc.body, pipDoc.body);
+  if (pipDoc.documentElement && openerDoc.documentElement) {
+    syncAttrs(openerDoc.documentElement, pipDoc.documentElement);
+  }
+  if (pipDoc.body && openerDoc.body) {
+    syncAttrs(openerDoc.body, pipDoc.body);
+  }
 
   const pendingTextUpdates = new Map<Node, Node>();
   let pendingRafId: number | null = null;
@@ -138,6 +180,9 @@ export const startStylesSync = (pipWindow: Window): (() => void) => {
             target.removeAttribute(attrName);
           } else {
             target.setAttribute(attrName, val);
+          }
+          if (pipDoc.documentElement) {
+            pipDoc.documentElement.setAttribute('data-pip-theme', detectInheritedTheme(openerDoc));
           }
         }
       }

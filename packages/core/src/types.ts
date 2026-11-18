@@ -3,11 +3,20 @@ import './global.d.ts';
 export type FallbackMode = "new-tab" | "none" | ((ctx: { contentEl?: HTMLElement; originEl?: HTMLElement; resolvedOptions: PipOptions }) => (() => void) | void);
 export type DomMode = "move" | "clone" | "portal";
 export type CopyStylesMode = "once" | "sync";
+export type PipTransport = "auto" | "document-pip" | "electron-window" | "video-pip";
+export type ActivePipTransport = "document-pip" | "electron-window" | "video-pip" | "custom";
+
+export interface PipElectronOptions {
+  dragHeader?: boolean;
+  dragHeaderTitle?: string;
+}
 
 export interface PipOptions {
   id?: string;
   width?: number;
   height?: number;
+  transport?: PipTransport;
+  electron?: PipElectronOptions;
   preferInitialWindowPlacement?: boolean;
   disallowReturnToOpener?: boolean;
   fixedSize?: boolean;
@@ -87,6 +96,10 @@ export interface PipState {
    */
   isSupported: boolean;
   pipWindow: Window | null;
+  /**
+   * The active or resolved transport servicing this PiP instance.
+   */
+  transport?: ActivePipTransport;
 }
 
 /**
