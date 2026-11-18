@@ -64,11 +64,15 @@ describe('packages/react public API surface', () => {
   });
 
   it('runtime export count is pinned', () => {
-    expect(Object.keys(api).length).toBe(14);
+    expect(Object.keys(api).length).toBe(15);
   });
 
   it('exports useAutoPip', () => {
     expect(typeof api.useAutoPip).toBe('function');
+  });
+
+  it('exports useInheritedTheme', () => {
+    expect(typeof api.useInheritedTheme).toBe('function');
   });
 
   it('barrel import does not touch document at module scope', async () => {

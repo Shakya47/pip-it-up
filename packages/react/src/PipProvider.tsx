@@ -238,6 +238,7 @@ function PipEntryHost(props: PipEntryHostProps): ReactNode {
             instance,
             state,
             isInsidePip: placement === 'pip',
+            transport: state.transport,
           }}
         >
           {children}

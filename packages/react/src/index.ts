@@ -10,6 +10,7 @@ export { useIsPipSupported } from './useIsPipSupported';
 export { useVideoPip } from './useVideoPip';
 export { useAutoPip } from './useAutoPip';
 export type { UseAutoPipOptions } from './useAutoPip';
+export { useInheritedTheme } from './useInheritedTheme';
 
 export { PipContext } from './PipContext';
 export type { PipContextValue } from './PipContext';

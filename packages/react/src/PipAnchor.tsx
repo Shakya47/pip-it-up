@@ -129,6 +129,15 @@ export function PipAnchor(props: PipAnchorProps): ReactNode {
     }
   }, [placement]);
 
+  // Client-only so SSR markup carries no data-pip-* (no hydration mismatch). setBox is a
+  // state-backed callback ref elsewhere; boxRef is current by the time layout effects run.
+  useIsomorphicLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    el.setAttribute('data-pip-anchor-id', id);
+    el.setAttribute('data-pip-state', placement === 'pip' ? 'open' : 'closed');
+  }, [id, placement]);
+
   const Box = (as ?? 'div') as ElementType;
   return (
     <Box

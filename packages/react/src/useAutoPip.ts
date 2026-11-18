@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from 'react';
-import { createAutoPip } from '@pip-it-up/core';
+import { createAutoPip, isElectron } from '@pip-it-up/core';
 import type { AutoPipOptions, AutoPipResult } from '@pip-it-up/core';
 import { useIsomorphicLayoutEffect } from './useIsomorphicLayoutEffect';
 
@@ -11,6 +11,10 @@ export interface UseAutoPipOptions extends AutoPipOptions {
    * auto-PiP is simply always on. Default `true`.
    */
   enabled?: boolean;
+  /**
+   * In Electron desktop applications, trigger PiP automatically when the app window loses focus (e.g. Cmd+Tab).
+   */
+  autoOpenOnWindowBlur?: boolean;
 }
 
 /**
@@ -32,7 +36,14 @@ export function useAutoPip(
   enter: () => unknown | Promise<unknown>,
   options: UseAutoPipOptions = {}
 ): void {
-  const { enabled = true, mediaSession = false, when, onResult, signal } = options;
+  const {
+    enabled = true,
+    mediaSession = false,
+    autoOpenOnWindowBlur = false,
+    when,
+    onResult,
+    signal,
+  } = options;
 
   // Callers pass inline arrows, whose identity changes every render. Reading them through a ref
   // keeps the listener attached across renders instead of detaching and reattaching on each one,
@@ -59,4 +70,39 @@ export function useAutoPip(
       signal,
     });
   }, [enabled, mediaSession, signal]);
+
+  useEffect(() => {
+    if (!enabled || !autoOpenOnWindowBlur || typeof window === 'undefined' || !isElectron()) {
+      return;
+    }
+    if (signal?.aborted) return;
+
+    // Opening the popup itself blurs the opener window. Without this guard that second blur
+    // would start another attempt while the first is still resolving.
+    let inFlight = false;
+
+    const handleWindowBlur = () => {
+      if (inFlight) return;
+      const allowed = latest.current.when ? latest.current.when() : true;
+      if (!allowed) return;
+      inFlight = true;
+      let attempt: unknown;
+      try {
+        attempt = latest.current.enter();
+      } catch {
+        inFlight = false;
+        return;
+      }
+      Promise.resolve(attempt)
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    window.addEventListener('blur', handleWindowBlur, signal ? { signal } : undefined);
+    return () => {
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [enabled, autoOpenOnWindowBlur, signal]);
 }

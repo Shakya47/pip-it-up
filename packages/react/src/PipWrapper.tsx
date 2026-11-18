@@ -13,7 +13,7 @@ import React, {
 } from 'react';
 import { useIsomorphicLayoutEffect } from './useIsomorphicLayoutEffect';
 import { useElementSync } from './useElementSync';
-import { createPip, registerPip, unregisterPip } from '@pip-it-up/core';
+import { createPip, registerPip, unregisterPip, detectInheritedTheme } from '@pip-it-up/core';
 import type { PipOptions, PipInstance, PipState } from '@pip-it-up/core';
 import { PipContext } from './PipContext';
 import { SwitchingPortal } from './SwitchingPortal';
@@ -36,6 +36,7 @@ export interface PipWrapperProps extends Omit<PipOptions, 'mode'> {
   placeholderClassName?: string;
 }
 
+// No transport on the server: nothing can open there, so claiming one would be wrong.
 const emptyServerState: PipState = { isOpen: false, isSupported: false, pipWindow: null };
 const getServerState = () => emptyServerState;
 
@@ -476,8 +477,24 @@ export const PipWrapper = forwardRef<HTMLElement, PipWrapperProps>((props, ref) 
     </div>
   );
 
+  // Client-only (layout effect, never in render output) so SSR markup has no data-pip-* and
+  // hydration can't mismatch. Core owns data-pip-state transitions (it alone knows 'opening');
+  // this only seeds the attributes when a new origin node mounts, before core has touched it.
+  useIsomorphicLayoutEffect(() => {
+    if (!originEl) return;
+    const current = instance.getState();
+    if (!originEl.hasAttribute('data-pip-state')) {
+      originEl.setAttribute('data-pip-state', current.isOpen ? 'open' : 'closed');
+    }
+    if (current.transport) originEl.setAttribute('data-pip-transport', current.transport);
+    originEl.setAttribute('data-pip-anchor-id', instance.id);
+    try {
+      originEl.setAttribute('data-pip-theme', detectInheritedTheme(originEl.ownerDocument));
+    } catch {}
+  }, [originEl, instance]);
+
   return (
-    <PipContext.Provider value={{ instance, state, isInsidePip: false }}>
+    <PipContext.Provider value={{ instance, state, isInsidePip: false, transport: state.transport }}>
       <div aria-live="polite" aria-atomic="true" style={SR_ONLY_STYLE}>
         {liveMessage}
       </div>
@@ -488,7 +505,7 @@ export const PipWrapper = forwardRef<HTMLElement, PipWrapperProps>((props, ref) 
           target={state.isOpen && state.pipWindow ? state.pipWindow.document.body : originEl}
           onShuttleReady={handleShuttleReady}
         >
-          <PipContext.Provider value={{ instance, state, isInsidePip: state.isOpen }}>
+          <PipContext.Provider value={{ instance, state, isInsidePip: state.isOpen, transport: state.transport }}>
             <Component ref={contentRef}>{children}</Component>
           </PipContext.Provider>
         </SwitchingPortal>

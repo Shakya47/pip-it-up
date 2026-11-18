@@ -188,4 +188,89 @@ describe('useAutoPip', () => {
 
     expect(enter).not.toHaveBeenCalled();
   });
+
+  it('triggers on window blur when autoOpenOnWindowBlur is true and isElectron is true', async () => {
+    const originalUA = navigator.userAgent;
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Electron/28.0.0',
+      configurable: true,
+    });
+
+    const enter = vi.fn();
+    const Harness = () => {
+      useAutoPip(enter, { autoOpenOnWindowBlur: true });
+      return null;
+    };
+    const { unmount } = render(<Harness />);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+      await Promise.resolve();
+    });
+
+    expect(enter).toHaveBeenCalledTimes(1);
+
+    unmount();
+    Object.defineProperty(navigator, 'userAgent', {
+      value: originalUA,
+      configurable: true,
+    });
+  });
+
+  describe('autoOpenOnWindowBlur guards', () => {
+    const originalUA = navigator.userAgent;
+    beforeEach(() => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Electron/28.0.0', configurable: true });
+    });
+    afterEach(() => {
+      Object.defineProperty(navigator, 'userAgent', { value: originalUA, configurable: true });
+    });
+
+    it('ignores a second blur while the first attempt is still pending', async () => {
+      let resolveEnter: () => void = () => {};
+      const enter = vi.fn(() => new Promise<void>((r) => { resolveEnter = r; }));
+      const Harness = () => {
+        useAutoPip(enter, { autoOpenOnWindowBlur: true });
+        return null;
+      };
+      const { unmount } = render(<Harness />);
+
+      await act(async () => {
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('blur'));
+        await Promise.resolve();
+      });
+      expect(enter).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveEnter();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        window.dispatchEvent(new Event('blur'));
+        await Promise.resolve();
+      });
+      expect(enter).toHaveBeenCalledTimes(2);
+      unmount();
+    });
+
+    it('stops listening for blur when the signal aborts', async () => {
+      const enter = vi.fn();
+      const controller = new AbortController();
+      const Harness = () => {
+        useAutoPip(enter, { autoOpenOnWindowBlur: true, signal: controller.signal });
+        return null;
+      };
+      const { unmount } = render(<Harness />);
+
+      controller.abort();
+      await act(async () => {
+        window.dispatchEvent(new Event('blur'));
+        await Promise.resolve();
+      });
+      expect(enter).not.toHaveBeenCalled();
+      unmount();
+    });
+  });
 });
