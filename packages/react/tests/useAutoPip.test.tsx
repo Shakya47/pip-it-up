@@ -272,5 +272,23 @@ describe('useAutoPip', () => {
       expect(enter).not.toHaveBeenCalled();
       unmount();
     });
+
+    it('binds blur listener with an internal AbortSignal even when options.signal is omitted', () => {
+      const addSpy = vi.spyOn(window, 'addEventListener');
+      const Harness = () => {
+        useAutoPip(vi.fn(), { autoOpenOnWindowBlur: true });
+        return null;
+      };
+      const { unmount } = render(<Harness />);
+
+      const blurCall = addSpy.mock.calls.find(([evt]) => evt === 'blur');
+      expect(blurCall).toBeDefined();
+      const opts = blurCall?.[2] as AddEventListenerOptions | undefined;
+      expect(opts?.signal).toBeInstanceOf(AbortSignal);
+      expect(opts?.signal?.aborted).toBe(false);
+
+      unmount();
+      expect(opts?.signal?.aborted).toBe(true);
+    });
   });
 });

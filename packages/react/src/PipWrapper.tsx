@@ -13,12 +13,20 @@ import React, {
 } from 'react';
 import { useIsomorphicLayoutEffect } from './useIsomorphicLayoutEffect';
 import { useElementSync } from './useElementSync';
-import { createPip, registerPip, unregisterPip, detectInheritedTheme } from '@pip-it-up/core';
+import {
+  createPip,
+  registerPip,
+  unregisterPip,
+  detectInheritedTheme,
+  isFluidPipLayout,
+  syncShadowAdoptedStyleSheets,
+} from '@pip-it-up/core';
 import type { PipOptions, PipInstance, PipState } from '@pip-it-up/core';
-import { PipContext } from './PipContext';
+import { PipContext, usePipPortalRoot, resolvePipPortalTarget } from './PipContext';
 import { SwitchingPortal } from './SwitchingPortal';
 import { getGarage, moveHost } from './garage';
 import { setErrorHandledProbe, isOpenAborted } from './errors';
+import { useSyncPipOptions } from './useSyncPipOptions';
 
 export interface PipWrapperProps extends Omit<PipOptions, 'mode'> {
   open?: boolean;
@@ -31,10 +39,29 @@ export interface PipWrapperProps extends Omit<PipOptions, 'mode'> {
    * to receive the origin DOM node.
    */
   originAs?: ElementType;
+  /** Optional className applied to the inner content wrapper (`<Component>`). */
+  className?: string;
+  /** Optional inline styles applied to the inner content wrapper (`<Component>`). */
+  style?: React.CSSProperties;
+  /** Optional className applied to the outer origin container (`<OriginComponent>`). */
+  originClassName?: string;
+  /**
+   * Optional inline styles applied to the outer origin container (`<OriginComponent>`).
+   * Preserves `position: 'relative'` unless explicitly overridden.
+   */
+  originStyle?: React.CSSProperties;
   children?: ReactNode;
   placeholder?: ReactNode;
   placeholderClassName?: string;
 }
+
+const DOCKED_FLUID_FLEX_STYLE: React.CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  minHeight: 0,
+  minWidth: 0,
+  flex: '1 1 0%',
+};
 
 // No transport on the server: nothing can open there, so claiming one would be wrong.
 const emptyServerState: PipState = { isOpen: false, isSupported: false, pipWindow: null };
@@ -95,6 +122,10 @@ export const PipWrapper = forwardRef<HTMLElement, PipWrapperProps>((props, ref) 
     onOpenChange,
     as: Component = 'div',
     originAs: OriginComponent = 'div',
+    className,
+    style,
+    originClassName,
+    originStyle,
     children,
     placeholder,
     placeholderClassName,
@@ -215,35 +246,8 @@ export const PipWrapper = forwardRef<HTMLElement, PipWrapperProps>((props, ref) 
     getServerState
   );
 
-  // Sync option changes to the core instance.
-  // MAINTENANCE: If new options are added to PipOptions, add them here too.
-  useEffect(() => {
-    instance.updateOptions({ ...coreOptions, mode: 'portal' });
-  }, [
-    instance,
-    coreOptions.width,
-    coreOptions.height,
-    coreOptions.preferInitialWindowPlacement,
-    coreOptions.disallowReturnToOpener,
-    coreOptions.fixedSize,
-    coreOptions.copyStyles,
-    coreOptions.fallback,
-    coreOptions.fallbackUrl,
-    coreOptions.forceFallback,
-    coreOptions.disableVideoPip,
-    coreOptions.reserveSpace,
-    coreOptions.centerInPip,
-    coreOptions.pipBodyStyles,
-    coreOptions.forwardKeyboardEvents,
-    coreOptions.forwardPointerEvents,
-    coreOptions.restoreScroll,
-    coreOptions.restoreFocus,
-    coreOptions.onBeforeOpen,
-    coreOptions.onOpen,
-    coreOptions.onPipWindowReady,
-    coreOptions.onClose,
-    coreOptions.onError,
-  ]);
+  // Sync option changes to the core instance via a shared helper covering all mutable PipOptions.
+  useSyncPipOptions(instance, coreOptions);
 
   // open() rejects on failure even when onError is set (core); the effects below read this so they
   // don't log a second report of a failure the app already handles.
@@ -438,6 +442,14 @@ export const PipWrapper = forwardRef<HTMLElement, PipWrapperProps>((props, ref) 
       const origin = originEl;
 
       if (width > 0 && height > 0) {
+        const saved = {
+          minWidth: origin.style.minWidth,
+          minHeight: origin.style.minHeight,
+          width: origin.style.width,
+          height: origin.style.height,
+          display: origin.style.display,
+          verticalAlign: origin.style.verticalAlign,
+        };
         origin.style.minWidth = `${width}px`;
         origin.style.minHeight = `${height}px`;
         origin.style.width = `${width}px`;
@@ -446,12 +458,12 @@ export const PipWrapper = forwardRef<HTMLElement, PipWrapperProps>((props, ref) 
         origin.style.verticalAlign = 'top';
 
         return () => {
-          origin.style.minWidth = '';
-          origin.style.minHeight = '';
-          origin.style.width = '';
-          origin.style.height = '';
-          origin.style.display = '';
-          origin.style.verticalAlign = '';
+          origin.style.minWidth = saved.minWidth;
+          origin.style.minHeight = saved.minHeight;
+          origin.style.width = saved.width;
+          origin.style.height = saved.height;
+          origin.style.display = saved.display;
+          origin.style.verticalAlign = saved.verticalAlign;
         };
       }
     }
@@ -490,23 +502,91 @@ export const PipWrapper = forwardRef<HTMLElement, PipWrapperProps>((props, ref) 
     originEl.setAttribute('data-pip-anchor-id', instance.id);
     try {
       originEl.setAttribute('data-pip-theme', detectInheritedTheme(originEl.ownerDocument));
-    } catch {}
+    } catch {
+      // Owner document access fallback
+    }
   }, [originEl, instance]);
 
+  const pipWindow = state.isOpen ? state.pipWindow : null;
+  const pipDocument = pipWindow?.document ?? null;
+  const portalContainer = usePipPortalRoot(pipWindow, state.isOpen);
+
+  // SwitchingPortal's child layout effect moves the shuttle into pipWindow.document first;
+  // this parent layout effect then migrates any open ShadowRoot adoptedStyleSheets into the
+  // PiP realm and restores the original opener sheets after teardown moves the shuttle back.
+  useIsomorphicLayoutEffect(() => {
+    if (!state.isOpen || !pipWindow || !contentRef.current) return;
+    const restore = syncShadowAdoptedStyleSheets(contentRef.current, pipWindow);
+    return () => {
+      restore();
+    };
+  }, [state.isOpen, pipWindow]);
+
+  const isExplicitFluid = coreOptions.layout === 'fluid';
+  const isFluidInPip =
+    state.isOpen &&
+    !coreOptions.centerInPip &&
+    isFluidPipLayout(coreOptions);
+
+  const baseContentStyle: React.CSSProperties | undefined = isFluidInPip
+    ? {
+        flex: '1 1 0%',
+        minHeight: 0,
+        width: '100%',
+        height: '100%',
+        overflow: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+      }
+    : isExplicitFluid
+      ? DOCKED_FLUID_FLEX_STYLE
+      : undefined;
+
+  const resolvedContentStyle: React.CSSProperties | undefined =
+    baseContentStyle || style
+      ? { ...baseContentStyle, ...style }
+      : undefined;
+
+  const resolvedOriginStyle: React.CSSProperties = {
+    position: 'relative',
+    ...(isExplicitFluid ? DOCKED_FLUID_FLEX_STYLE : undefined),
+    ...originStyle,
+  };
+
   return (
-    <PipContext.Provider value={{ instance, state, isInsidePip: false, transport: state.transport }}>
+    <PipContext.Provider
+      value={{
+        instance,
+        state,
+        isInsidePip: false,
+        transport: state.transport,
+        pipWindow,
+        pipDocument,
+        portalContainer: undefined,
+      }}
+    >
       <div aria-live="polite" aria-atomic="true" style={SR_ONLY_STYLE}>
         {liveMessage}
       </div>
-      <OriginComponent ref={setOriginNode} style={{ position: 'relative' }}>
+      <OriginComponent ref={setOriginNode} className={originClassName} style={resolvedOriginStyle}>
         {state.isOpen && state.pipWindow ? placeholderNode : null}
         <SwitchingPortal
           id={instance.id}
-          target={state.isOpen && state.pipWindow ? state.pipWindow.document.body : originEl}
+          target={state.isOpen && state.pipWindow ? resolvePipPortalTarget(state.pipWindow) : originEl}
           onShuttleReady={handleShuttleReady}
         >
-          <PipContext.Provider value={{ instance, state, isInsidePip: state.isOpen, transport: state.transport }}>
-            <Component ref={contentRef}>{children}</Component>
+          <PipContext.Provider
+            value={{
+              instance,
+              state,
+              isInsidePip: state.isOpen,
+              transport: state.transport,
+              pipWindow,
+              pipDocument,
+              portalContainer,
+            }}
+          >
+            <Component ref={contentRef} className={className} style={resolvedContentStyle}>{children}</Component>
           </PipContext.Provider>
         </SwitchingPortal>
       </OriginComponent>

@@ -82,27 +82,21 @@ export function useAutoPip(
     let inFlight = false;
 
     const handleWindowBlur = () => {
-      if (inFlight) return;
-      const allowed = latest.current.when ? latest.current.when() : true;
-      if (!allowed) return;
+      if (inFlight || (latest.current.when && !latest.current.when())) return;
       inFlight = true;
-      let attempt: unknown;
       try {
-        attempt = latest.current.enter();
+        Promise.resolve(latest.current.enter())
+          .catch(() => {})
+          .finally(() => { inFlight = false; });
       } catch {
         inFlight = false;
-        return;
       }
-      Promise.resolve(attempt)
-        .catch(() => {})
-        .finally(() => {
-          inFlight = false;
-        });
     };
 
-    window.addEventListener('blur', handleWindowBlur, signal ? { signal } : undefined);
-    return () => {
-      window.removeEventListener('blur', handleWindowBlur);
-    };
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    window.addEventListener('blur', handleWindowBlur, { signal: controller.signal });
+    signal?.addEventListener('abort', stop, { once: true, signal: controller.signal });
+    return stop;
   }, [enabled, autoOpenOnWindowBlur, signal]);
 }

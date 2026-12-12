@@ -22,7 +22,7 @@ import {
 } from './dormancy';
 import { SwitchingPortal, createShuttle } from './SwitchingPortal';
 import { getGarage, moveHost } from './garage';
-import { PipContext } from './PipContext';
+import { PipContext, usePipPortalRoot, resolvePipPortalTarget } from './PipContext';
 import { warnPip, isDevEnv, setErrorHandledProbe } from './errors';
 import { GC_GRACE_MS, GC_RECHECK_MS } from './constants';
 
@@ -223,9 +223,13 @@ function PipEntryHost(props: PipEntryHostProps): ReactNode {
     return unsubscribe;
   }, [id, entry.shuttle, store, dormantMedia, pausedMediaMap]);
 
+  const pipWindow = placement === 'pip' ? state.pipWindow : null;
+  const pipDocument = pipWindow?.document ?? null;
+  const portalContainer = usePipPortalRoot(pipWindow, placement === 'pip');
+
   const target =
     entry.placement === 'pip' && state.pipWindow
-      ? state.pipWindow.document.body
+      ? resolvePipPortalTarget(state.pipWindow)
       : entry.placement === 'anchor'
         ? entry.anchorEl
         : null;
@@ -239,6 +243,9 @@ function PipEntryHost(props: PipEntryHostProps): ReactNode {
             state,
             isInsidePip: placement === 'pip',
             transport: state.transport,
+            pipWindow,
+            pipDocument,
+            portalContainer,
           }}
         >
           {children}
