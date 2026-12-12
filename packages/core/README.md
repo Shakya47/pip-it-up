@@ -49,14 +49,20 @@ button.addEventListener('click', () => {
 | :--- | :--- | :--- | :--- |
 | `id` | `string` | `pip-instance-N` | Instance id. Not registered automatically; see [Registry](#registry). |
 | `mode` | `'move' \| 'clone'` | `'move'` | `move` relocates the real node (state survives). `clone` puts a `cloneNode(true)` copy in the window. See [Gotchas](#gotchas). |
-| `copyStyles` | `'sync' \| 'once'` | `'sync'` | Copy `<link rel="stylesheet">` and `<style>` into the window; `sync` keeps watching for new styles. The `className`, inline `style` and `data-*` attributes of `<html>` and `<body>` are copied too (for example a `dark` class); `sync` keeps them updated, `once` copies them at open. Styles cannot be turned off. |
+| `copyStyles` | `'sync' \| 'once'` | `'sync'` | Copy `<link rel="stylesheet">`, `<style>`, CSSOM rules, `adoptedStyleSheets`, open Shadow DOM sheets, and programmatic `document.fonts` (`FontFaceSet`) into the window; `sync` keeps watching for new styles and fonts. The `className`, inline `style` and `data-*` attributes of `<html>` and `<body>` are copied too (for example a `dark` class); `sync` keeps them updated, `once` copies them at open. Styles cannot be turned off. |
+| `syncDesignTokens` | `boolean` | `true` | Bridge host CSS design tokens (Tailwind v3 bare HSL channels and Tailwind v4 OKLCH tokens) into `--pip-*` custom properties on the PiP root. |
 | `width` / `height` | `number` | from `contentEl` | Window size. Default: the size of `contentEl` (clamped to 300–1600 × 200–1200), or 900 × 600 if it has no size. |
+| `layout` | `'fluid' \| 'fit-content'` | auto | `'fluid'` fills the PiP viewport as a `100vh` flex column (best for scrollable panels and canvases). `'fit-content'` shrink-wraps Electron popups to natural content size. |
+| `matchOriginSize` | `boolean` | auto | Measure the origin/content rect right before opening and preserve its docked aspect ratio, clamped to `screen.availWidth * maxScreenRatio` × `screen.availHeight * maxScreenRatio` (min `320×240`). Auto-enabled when `layout: 'fluid'` is set without explicit `width`/`height`. |
+| `maxScreenRatio` | `number` | `0.85` | Maximum fraction of available screen width/height used when `matchOriginSize` clamps window size. |
+| `transport` | `'auto' \| 'document-pip' \| 'electron-window' \| 'video-pip'` | `'auto'` | Transport selection. `'auto'` uses `'electron-window'` in Electron (bypassing electron/electron#39633) and Document PiP in browsers. |
+| `electron` | `PipElectronOptions` | — | Electron popup options: `{ dragHeader?: boolean, dragHeaderTitle?: string, autoSize?: boolean }`. |
 | `fixedSize` | `boolean` | `false` | Lock the PiP document (`html`/`body`) to the requested px size with `overflow: hidden`. The user can still resize the window; it is not resized back (browsers only allow `resizeTo()` with a fresh gesture). |
 | `reserveSpace` | `boolean` | `true` | `move` mode: freeze the size of `originEl` and `contentEl` while the content is away, so the page does not jump. |
 | `centerInPip` | `boolean` | `false` | Center the content in the window with flexbox. |
 | `pipBodyStyles` | `Partial<CSSStyleDeclaration> \| false` | built-in resets | Styles for the PiP `<body>`. An object **replaces** the built-in resets (margin, padding, box-sizing, size, overflow, `centerInPip`). `false` skips body styling entirely. Trusted values only. |
-| `forwardKeyboardEvents` | `boolean` | `true` | Re-dispatch real `keydown`/`keyup` from the PiP window on the opener, so page shortcuts keep working. `preventDefault()` on the copy also prevents the original. See [Security](#security). |
-| `forwardPointerEvents` | `boolean` | `true` | Re-dispatch real pointer and mouse events on the opener. Coordinates are PiP-relative. See [Gotchas](#gotchas). |
+| `forwardKeyboardEvents` | `boolean` | `true` | Re-dispatch real `keydown`/`keyup` from the PiP window on the opener, so page shortcuts keep working. `preventDefault()` on the copy also prevents the original. Unmodified typing inside PiP inputs/textareas stays local. See [Security](#security). |
+| `forwardPointerEvents` | `boolean` | `true` | Re-dispatch real pointer and mouse events (including `coalescedEvents` on `pointermove`) on the opener. Coordinates are PiP-relative. See [Gotchas](#gotchas). |
 | `restoreScroll` | `boolean` | `true` | Save and restore the scroll positions inside `contentEl` across the round trip. |
 | `restoreFocus` | `boolean` | `true` | Save and restore focus and input/textarea selection across the round trip. |
 | `fallback` | `'none' \| 'new-tab' \| function` | `'none'` | What `open()` does when Document PiP is unavailable (or `forceFallback` is set) and the video fallback does not apply. `'new-tab'` opens `fallbackUrl`. A function `({ contentEl, originEl, resolvedOptions }) => cleanup \| void` runs your own; its cleanup runs on `close()`. [Recipe](https://github.com/Shakya47/pip-it-up/blob/main/docs/recipes/fallbacks.md). |
@@ -187,6 +193,51 @@ pip.destroy();
 
 More: [keyboard shortcuts recipe](https://github.com/Shakya47/pip-it-up/blob/main/docs/recipes/keyboard-shortcuts.md).
 
+## Electron (`@pip-it-up/core/electron`)
+
+Electron's built-in Document PiP window opens blank (electron/electron#39633). With `transport: 'auto'` (default), `createPip()` automatically detects Electron and uses an `about:blank` floating popup (`electron-window`) with a draggable header bar.
+
+Wire the main-process helper once on your `BrowserWindow`'s `webContents`:
+
+```ts
+import { registerPipItUpWindowHandler } from '@pip-it-up/core/electron';
+
+registerPipItUpWindowHandler(mainWindow.webContents, {
+  backgroundColor: '#09090b', // optional: avoids white flash in dark-mode apps
+});
+```
+
+If your app already owns `setWindowOpenHandler` (for example, denying unknown URLs and opening external links via `shell.openExternal`), compose the two helpers instead:
+
+```ts
+import {
+  attachPipItUpWindowHooks,
+  handlePipItUpWindowOpen,
+} from '@pip-it-up/core/electron';
+
+const electronPipOpts = { backgroundColor: '#09090b', deferShow: true };
+
+attachPipItUpWindowHooks(mainWindow.webContents, electronPipOpts);
+
+mainWindow.webContents.setWindowOpenHandler((details) => {
+  const pipResult = handlePipItUpWindowOpen(details, electronPipOpts);
+  if (pipResult) return pipResult;
+  // ...your existing popup / shell.openExternal policy
+  return { action: 'deny' };
+});
+```
+
+| Option (`PipItUpElectronOptions`) | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `backgroundColor` | `string` | — | Initial `BrowserWindow` background color (prevents white flash before styles sync). |
+| `visibleOnAllWorkspaces` | `boolean` | `true` | Keep the popup above macOS Spaces and full-screen apps (`type: 'panel'` + `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })`). |
+| `alwaysOnTopLevel` | `'floating' \| ... \| 'screen-saver'` | `'screen-saver'` on macOS (when `visibleOnAllWorkspaces !== false`), else `'floating'` | Stacking level passed to `setAlwaysOnTop`. |
+| `deferShow` | `boolean` | `true` in `registerPipItUpWindowHandler`; `false` in standalone `handlePipItUpWindowOpen` | Create hidden (`show: false`) and reveal with `showInactive()` inside `did-create-window` after workspace/always-on-top flags are applied. |
+| `frame` | `boolean` | `false` | Show the native OS frame instead of the injected drag header. |
+| `fallback` | `(details) => WindowOpenResult` | `{ action: 'allow' }` | Fallback handler for non-`pip-it-up` popups in `registerPipItUpWindowHandler`. |
+
+Also exported: `isPipItUpPopup(details)` to check whether a `setWindowOpenHandler` call belongs to `pip-it-up`, and `detectInheritedTheme(doc?)` from `@pip-it-up/core` for light/dark theme detection.
+
 ## Native video PiP
 
 Two different browser APIs. Use native video PiP when the content **is** a `<video>`; use Document PiP (`createPip`) for anything else.
@@ -308,6 +359,7 @@ The action only exists while media is playing, so it does nothing for a non-medi
   ```
 
 - **`'new-tab'` has no close signal.** The instance stays open until you call `close()`.
+- **Shadow DOM & Web Components across documents.** When moving a subtree with open `shadowRoot`s into a PiP window (including `about:blank` Electron popups), `@pip-it-up/core` automatically clones each open `ShadowRoot.adoptedStyleSheets` into the PiP window's `CSSStyleSheet` realm and restores the original opener sheets on dock-back. However, Chromium does not allow sharing a `customElements` registry across documents: already-upgraded elements keep their DOM and cloned shadow styles, while newly created or lazily upgraded custom elements inside the PiP window will not upgrade unless defined in the PiP window's own `customElements` registry (a single dev-only warning is logged when unregistered custom elements are detected). Closed shadow roots cannot be traversed.
 - **`mode: 'portal'`** exists in the `DomMode` type for the React binding. In vanilla `createPip` it moves nothing; use `move` or `clone`.
 
 **Move vs clone:**

@@ -162,7 +162,17 @@ instead of several hooks racing. Pass `mediaSession: true` from one component on
 - switching tabs;
 - minimising the window.
 
-It does **not** fire when you switch to another app while the browser window stays visible. The
+It does **not** fire by default when you switch to another app while the browser window stays visible. The
 document is only unfocused then, not hidden. Listening for `blur` would catch that, but `blur` also
 fires when you click the address bar or open DevTools, which would pop the window out when nobody
-asked. So `useAutoPip` does not listen for `blur`.
+asked.
+
+If you are building a desktop / Electron app where switching to another app should trigger auto-PiP,
+opt in with `autoOpenOnWindowBlur: true`:
+
+```tsx
+useAutoPip(enter, { autoOpenOnWindowBlur: true });
+```
+
+`autoOpenOnWindowBlur` automatically ignores blur events caused by its own PiP popup and stops when
+`signal` aborts.

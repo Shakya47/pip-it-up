@@ -21,9 +21,6 @@ For best results with Tailwind (and most CSS-in-JS libraries), you should use th
 
 ## How It Works
 
-- When the window opens, `pip-it-up` clones all `<style>` and `<link rel="stylesheet">` tags from the main `document.head` to the PiP window's `document.head`.
-- A `MutationObserver` watches the main window's head. If Tailwind (or Next.js during HMR) injects new styles, they are instantly synchronized to the PiP window.
-
-## Limitations
-
-- If your Tailwind styles depend on a class applied to `<html>` or `<body>` (like `.dark`), you need to manually sync that attribute. Use `onPipWindowReady` to copy `document.documentElement.className`.
+- When the window opens, `pip-it-up` clones `<style>`, `<link rel="stylesheet">`, CSSOM rules, `adoptedStyleSheets`, open Shadow DOM sheets, and programmatic `document.fonts` into the PiP window.
+- A `MutationObserver` watches the main window's `<head>`, `<html>`, and `<body>`. If Tailwind (or Next.js during HMR) injects new styles—or if you toggle `.dark` / `data-theme` on `<html>` or `<body>`—they are synced automatically to the PiP window.
+- **`syncDesignTokens` (default `true`)**: Automatically bridges Tailwind v3 bare HSL tokens and Tailwind v4 OKLCH tokens (`--card`, `--primary`, `--border`, etc.) into `--pip-*` custom properties on the PiP root so shadcn/ui and dark-mode surfaces stay crisp without manual wiring. Set `syncDesignTokens={false}` to opt out.
