@@ -354,6 +354,9 @@ describe('PipAnchor', () => {
 
     expect(html).toContain('data-pip-anchor="x"');
     expect(html).toContain('data-pip-placeholder');
+    // data-pip-state / data-pip-anchor-id are client-only (layout effect), never in SSR markup.
+    expect(html).not.toContain('data-pip-state');
+    expect(html).not.toContain('data-pip-anchor-id');
     errorSpy.mockRestore();
   });
 

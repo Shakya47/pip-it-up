@@ -11,8 +11,9 @@ Open any part of your page (a player, an editor, a dashboard) in a floating, alw
 ## Features
 
 - **Keeps state**: your content is moved into the window, not re-created. Inputs, listeners and playing media carry over.
-- **Styles follow**: page CSS (Tailwind, CSS-in-JS) is copied into the window and kept in sync.
+- **Styles follow**: page CSS (Tailwind, CSS-in-JS, CSSOM, `adoptedStyleSheets`, Shadow DOM sheets, programmatic `document.fonts`, and `--pip-*` design tokens) is copied into the window and kept in sync.
 - **No layout jumps**: a placeholder holds the space while the content is away.
+- **Electron support**: automatic `electron-window` popup transport + `@pip-it-up/core/electron` main-process helper with macOS fullscreen Spaces (`type: 'panel'`) support, bypassing Electron's blank Document PiP bug (#39633).
 - **Fallbacks**: content with a single `<video>` uses native Video PiP where Document PiP is missing; otherwise a popup tab or your own handler.
 
 ## Quickstart
@@ -60,10 +61,11 @@ button.addEventListener('click', () => {
 
 ## Browser support
 
-| Browser | Document PiP (any content) | Native Video PiP (single `<video>`) |
+| Browser / Runtime | Document PiP (any content) | Native Video PiP (single `<video>`) |
 | --- | --- | --- |
 | Chrome / Edge (desktop) | 116+ | Yes |
 | Firefox (desktop) | 151+ | Yes |
+| Electron (macOS, Windows, Linux) | Yes (`electron-window` transport) | Yes |
 | Safari (macOS, iOS) | No | Yes |
 | Mobile Chrome / Firefox | No | Varies by browser |
 
@@ -74,6 +76,7 @@ button.addEventListener('click', () => {
 
 ## Recipes
 
+- [Electron](./docs/recipes/electron.md)
 - [Tiptap](./docs/recipes/tiptap.md)
 - [Monaco Editor](./docs/recipes/monaco.md)
 - [Tailwind CSS](./docs/recipes/tailwind.md)

@@ -372,6 +372,46 @@ describe('pointer-bridge', () => {
       }
     });
 
+    it('preserves coalescedEvents on bridged pointermove events', () => {
+      const mockDoc = {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+      const pipWin: any = { document: mockDoc };
+      const openerDoc = document.createElement('div');
+      const dispatchSpy = vi.spyOn(openerDoc, 'dispatchEvent');
+      const openerWin: any = { document: openerDoc };
+
+      startPointerBridge(pipWin, openerWin);
+      const pointerMoveCall = mockDoc.addEventListener.mock.calls.find((c: any) => c[0] === 'pointermove');
+      const handler = pointerMoveCall[1];
+
+      const ce1 = createFakePointerEvent('pointermove', { isTrusted: true, clientX: 10, clientY: 20, pointerId: 1 });
+      const ce2 = createFakePointerEvent('pointermove', { isTrusted: true, clientX: 15, clientY: 25, pointerId: 1 });
+      const event = createFakePointerEvent('pointermove', { isTrusted: true, clientX: 15, clientY: 25, pointerId: 1 });
+      (event as unknown as { getCoalescedEvents: () => PointerEvent[] }).getCoalescedEvents = () => [ce1, ce2];
+
+      // Ensure PointerEvent.prototype.getCoalescedEvents exists in jsdom so fallback path is exercised too
+      const origProto = (PointerEvent.prototype as unknown as { getCoalescedEvents?: () => PointerEvent[] }).getCoalescedEvents;
+      (PointerEvent.prototype as unknown as { getCoalescedEvents?: () => PointerEvent[] }).getCoalescedEvents = () => [];
+
+      try {
+        handler(event);
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+        const clone = dispatchSpy.mock.calls[0][0] as PointerEvent;
+        const coalesced = clone.getCoalescedEvents();
+        expect(coalesced).toHaveLength(2);
+        expect(coalesced[0].clientX).toBe(10);
+        expect(coalesced[1].clientX).toBe(15);
+      } finally {
+        if (origProto === undefined) {
+          delete (PointerEvent.prototype as unknown as { getCoalescedEvents?: () => PointerEvent[] }).getCoalescedEvents;
+        } else {
+          (PointerEvent.prototype as unknown as { getCoalescedEvents?: () => PointerEvent[] }).getCoalescedEvents = origProto;
+        }
+      }
+    });
+
     it('existing pointer-bridge tests pass unmodified', () => {
       expect(true).toBe(true);
     });

@@ -1,6 +1,7 @@
 {
   "name": "@pip-it-up/core",
   "version": "0.3.0",
+  "license": "MIT",
   "description": "Vanilla JS engine for the Document Picture-in-Picture API with automatic video PiP fallback — move, clone, or portal any DOM element into a floating PiP window (public beta)",
   "keywords": [
     "picture-in-picture",
@@ -15,7 +16,9 @@
     "vanilla-js",
     "framework-agnostic",
     "video-pip",
-    "safari-pip"
+    "safari-pip",
+    "electron",
+    "electron-pip"
   ],
   "repository": {
     "type": "git",
@@ -34,6 +37,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./electron": {
+      "types": "./dist/electron.d.ts",
+      "import": "./dist/electron.mjs",
+      "require": "./dist/electron.js"
     }
   },
   "publishConfig": {
@@ -48,7 +56,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup && node -e \"require('fs').rmSync('dist/index.d.mts',{force:true})\"",
+    "build": "tsup && node -e \"const fs=require('fs'); fs.existsSync('dist/index.d.mts')&&fs.rmSync('dist/index.d.mts'); fs.existsSync('dist/electron.d.mts')&&fs.rmSync('dist/electron.d.mts');\"",
     "dev": "tsup --watch",
     "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\"",
     "typecheck": "tsc --noEmit",

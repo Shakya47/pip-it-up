@@ -1,6 +1,7 @@
 {
   "name": "@pip-it-up/react",
   "version": "0.3.0",
+  "license": "MIT",
   "description": "React components and hooks for the Document Picture-in-Picture API — PipWrapper, PipTrigger, usePip, useVideoPip, useIsPipSupported (public beta)",
   "keywords": [
     "picture-in-picture",
@@ -14,7 +15,9 @@
     "react-components",
     "document-pip",
     "video-pip",
-    "useVideoPip"
+    "useVideoPip",
+    "electron",
+    "electron-pip"
   ],
   "repository": {
     "type": "git",

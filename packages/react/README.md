@@ -70,6 +70,8 @@ except `mode`, plus these:
 | `onOpenChange` | `(open: boolean) => void` | — | Called when the window opens or closes. |
 | `as` | `ElementType` | `'div'` | Element for the content box (the part that moves). |
 | `originAs` | `ElementType` | `'div'` | Element for the origin box (stays on the page). A custom component must forward its ref. |
+| `className` / `style` | `string` / `CSSProperties` | — | Applied to the inner content wrapper (`<as>`). |
+| `originClassName` / `originStyle` | `string` / `CSSProperties` | — | Applied to the outer origin container (`<originAs>`). Preserves `position: 'relative'` unless overridden. |
 | `placeholder` | `ReactNode` | "📺 In PiP" + Restore button | Shown in the page while the content is in PiP. |
 | `placeholderClassName` | `string` | — | Class for the placeholder's wrapper. |
 | `ref` | `Ref<HTMLElement>` | — | Receives the origin element. |
@@ -79,8 +81,12 @@ Core options that matter most in React:
 | Option | Default | What it does here |
 | :--- | :--- | :--- |
 | `id` | — | Registers the instance so a remote `<PipTrigger pipId>` can control it. |
+| `layout` | auto | `'fluid'` makes both docked and PiP containers fill available height as a flex column (`flex: 1 1 0%; min-height: 0`). |
+| `matchOriginSize` | auto | Preserves the docked panel's aspect ratio (clamped to screen bounds) when `width`/`height` are omitted. |
 | `width` / `height` | measured | Window size. Omit to match the content's size on the page. |
-| `copyStyles` | `'sync'` | `'sync'` keeps copying CSS changes; `'once'` copies at open only. |
+| `transport` | `'auto'` | Auto-selects Electron popup transport in Electron and Document PiP in browsers. |
+| `copyStyles` | `'sync'` | `'sync'` keeps copying CSS, Shadow DOM sheets, and `document.fonts` changes; `'once'` copies at open only. |
+| `syncDesignTokens` | `true` | Mirrors host Tailwind/shadcn CSS tokens into `--pip-*` custom properties. |
 | `reserveSpace` | `true` | Keep the content's size on the page while it is away, so nothing jumps. |
 | `centerInPip` | `false` | Center the content in the window. |
 | `fallback` / `fallbackUrl` | `'none'` | What to do when no PiP is available (see below). |
@@ -313,13 +319,30 @@ React. Differences from the page:
 
 ### `usePipContext()`
 
-Inside a `<PipWrapper>` or a hosted widget, returns `{ instance, state, isInsidePip }`:
+Inside a `<PipWrapper>` or a hosted widget, returns `{ instance, state, isInsidePip, transport, pipWindow, pipDocument, portalContainer }`:
 
 - `instance`: the core instance (`open`, `close`, `toggle`, `isOpen()`, …).
-- `state`: `{ isOpen, isSupported, pipWindow }`.
-- `isInsidePip`: `true` while this instance is open (with Document PiP the content renders in the PiP window).
+- `state`: `{ isOpen, isSupported, pipWindow, transport? }`.
+- `isInsidePip`: `true` while this instance is open (the content renders in the PiP window).
+- `transport`: the active transport (`'document-pip' | 'electron-window' | 'video-pip' | 'custom' | undefined`).
+- `pipWindow` / `pipDocument`: the active PiP `Window` / `Document`, or `null` when docked.
+- `portalContainer`: a dedicated `HTMLElement` inside `pipWindow.document.body` when open (or `undefined` when docked), ready to pass as `container={portalContainer}` to Radix UI / Base UI / Floating UI portals so dropdowns and tooltips render inside the PiP window.
+
+```tsx
+const { portalContainer } = usePipContext();
+// Pass to Radix / Base UI / Floating UI:
+<Popover.Portal container={portalContainer}>...</Popover.Portal>
+```
 
 Throws outside a wrapper.
+
+### `useInheritedTheme()`
+
+```tsx
+const theme = useInheritedTheme(); // 'light' | 'dark'
+```
+
+Reactively tracks the host document's resolved theme (`'light'` or `'dark'`) via `detectInheritedTheme()` and `MutationObserver`. SSR-safe (returns `'light'` on the server).
 
 ### `useIsPipSupported()`
 
@@ -480,6 +503,7 @@ export function Editor() {
 | `when` | `() => boolean` | always | Checked at attempt time. Return `false` to skip. |
 | `onResult` | `(r: AutoPipResult) => void` | — | Reports every attempt, including expected rejections. |
 | `mediaSession` | `boolean` | `false` | Also register the `enterpictureinpicture` Media Session action. Use from one component per page. |
+| `autoOpenOnWindowBlur` | `boolean` | `false` | Also trigger auto-PiP when the host window loses focus (e.g. switching desktop apps in Electron); ignores blur caused by its own popup. |
 | `signal` | `AbortSignal` | — | Aborting it stops auto-PiP, like unmounting. |
 
 The hook stops on unmount. `enter`, `when` and `onResult` may be new inline functions each render.

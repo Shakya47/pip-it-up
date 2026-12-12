@@ -34,17 +34,23 @@ The following table documents every DOM and platform API used across `@pip-it-up
 | `appendChild` / `removeChild` | `createPip.ts`, `dom-modes.ts`, `styles.ts`, `garage.ts` | Safe |
 | `Element.moveBefore` | `garage.ts` | Safe — a node move, not a sink |
 | `setAttribute(name, value)` | `styles.ts`, `support.ts`, `garage.ts` | Safe — Trusted Types gates only `script`/`iframe` `src`-class attributes, neither of which is set |
-| `element.style.cssText = ...` | `styles.ts:16`, `garage.ts` | Safe — CSS, not script. Needs a `style-src` allowance, not `script-src` |
-| `Object.assign(element.style, ...)` | `createPip.ts:252` | Safe |
+| `element.style.cssText = ...` | `garage.ts` | Safe — CSS, not script. Needs a `style-src` allowance, not `script-src` |
+| `Object.assign(element.style, ...)` | `createPip.ts:649` | Safe |
 | `dispatchEvent(new KeyboardEvent(...))` | `keyboard-bridge.ts` | Safe |
 | `dispatchEvent(new PointerEvent(...))` | `pointer-bridge.ts` | Safe |
 | `requestAnimationFrame` / `setInterval` | `createPip.ts`, `styles.ts`, `useDormancy.ts` | Safe |
-| `new MutationObserver(...)` | `styles.ts` | Safe |
-| `new ResizeObserver(...)` | `PipWrapper.tsx`, `useLayoutReservation.ts` | Safe |
+| `new MutationObserver(...)` | `styles.ts`, `useInheritedTheme.ts` | Safe |
+| `CSSStyleSheet.prototype` (`insertRule`/`deleteRule`/`replace`/`replaceSync`) & `new pipWindow.CSSStyleSheet()` | `styles.ts` | Safe — mirrors opener runtime CSSOM & `adoptedStyleSheets` updates into the PiP realm; cleaned up when active syncs end |
+| `new ResizeObserver(...)` | `PipWrapper.tsx`, `useLayoutReservation.ts`, `electron-chrome.ts` | Safe |
 | `Element.animate(...)` | `useLayoutReservation.ts` | Safe — Web Animations, not script evaluation |
 | `new URL(...)` | `fallback.ts` | Safe |
 | `window.open(url, ...)` | `fallback.ts` | Safe — Trusted Types gates `eval`-equivalent sinks, not navigation. Subject to `navigate-to`/`form-action` where configured |
-| `document.createElement` | `garage.ts`, `SwitchingPortal.tsx`, `support.ts` | Safe |
+| `window.open('about:blank', 'pip-it-up-<id>', ...)` | `createPip.ts` (`electron-window` transport) | Safe — constant URL, no user input. Opens a same-origin popup in Electron, where Document PiP windows don't render (electron/electron#39633). Recognised in the main process by `registerPipItUpWindowHandler` (`electron.ts`) |
+| `<style>` with `textContent` | `electron-chrome.ts` | Safe — CSS, not script. Needs `style-src 'unsafe-inline'` or a nonce, like the cloned opener styles |
+| `<base href="<opener origin>/">` | `styles.ts` (`injectBaseHref`) | Safe — origin is the opener's own `location.origin`; skipped when it is the opaque `"null"` origin (`file://`). Subject to `base-uri` where configured |
+| `addEventListener` (Close button, blur, `matchMedia`) | `electron-chrome.ts`, `useAutoPip.ts`, `useInheritedTheme.ts` | Safe — bound to an `AbortSignal` |
+| `getComputedStyle` / `matchMedia` | `theme.ts` | Safe — read only |
+| `document.createElement` | `garage.ts`, `SwitchingPortal.tsx`, `support.ts`, `electron-chrome.ts`, `styles.ts` | Safe |
 | `innerHTML` / `outerHTML` / `insertAdjacentHTML` | — | **Not used** |
 | `eval` / `new Function` | — | **Not used** |
 | Inline handler assignment (`el.onclick = ...`) | — | **Not used** |

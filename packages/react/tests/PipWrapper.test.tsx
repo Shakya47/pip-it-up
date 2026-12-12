@@ -1402,4 +1402,204 @@ describe('controlled open and content mutations', () => {
       caf.mockRestore();
     }
   });
+
+  it('exposes portalContainer, pipWindow, and pipDocument when inside PiP and cleans up on close', async () => {
+    let latestCtx: ReturnType<typeof usePipContext> | null = null;
+    const Consumer = () => {
+      latestCtx = usePipContext();
+      return <div data-testid="ctx-probe">{latestCtx.isInsidePip ? 'pip' : 'inline'}</div>;
+    };
+
+    const { unmount } = render(
+      <PipWrapper width={420} height={580}>
+        <Consumer />
+      </PipWrapper>
+    );
+
+    expect(latestCtx!.isInsidePip).toBe(false);
+    expect(latestCtx!.pipWindow).toBeNull();
+    expect(latestCtx!.pipDocument).toBeNull();
+    expect(latestCtx!.portalContainer).toBeUndefined();
+
+    // Open PiP via requestWindow mock from setup
+    const requestWin = (window as any).documentPictureInPicture?.requestWindow;
+    if (requestWin) {
+      await act(async () => {
+        await latestCtx!.instance.open();
+      });
+
+      expect(latestCtx!.isInsidePip).toBe(true);
+      expect(latestCtx!.pipWindow).not.toBeNull();
+      expect(latestCtx!.pipDocument).toBe(latestCtx!.pipWindow!.document);
+      expect(latestCtx!.portalContainer).toBeInstanceOf(HTMLElement);
+      expect(latestCtx!.portalContainer?.getAttribute('data-pip-portal-root')).toBe('true');
+      expect(latestCtx!.portalContainer?.parentElement).toBe(latestCtx!.pipWindow!.document.body);
+
+      const probeInPip = latestCtx!.pipDocument!.querySelector('[data-testid="ctx-probe"]') as HTMLElement | null;
+      expect(probeInPip).not.toBeNull();
+      const probeParent = probeInPip?.parentElement;
+      expect(probeParent?.style.flex).toContain('1');
+      expect(probeParent?.style.height).toBe('100%');
+
+      await act(async () => {
+        latestCtx!.instance.close();
+      });
+
+      expect(latestCtx!.isInsidePip).toBe(false);
+      expect(latestCtx!.portalContainer).toBeUndefined();
+      expect(screen.getByTestId('ctx-probe')).toBeInTheDocument();
+      expect(probeParent?.style.height).toBe('');
+    }
+    unmount();
+  });
+
+  it('syncs transport and syncDesignTokens prop changes and honours electron.autoSize for fluid layout', async () => {
+    let ctx: ReturnType<typeof usePipContext> | null = null;
+    const Probe = () => {
+      ctx = usePipContext();
+      return <div data-testid="sync-probe">ok</div>;
+    };
+
+    const { rerender, unmount } = render(
+      <PipWrapper width={400} height={300} transport="auto" syncDesignTokens={true} electron={{ autoSize: true }}>
+        <Probe />
+      </PipWrapper>
+    );
+
+    const updateSpy = vi.spyOn(ctx!.instance, 'updateOptions');
+
+    rerender(
+      <PipWrapper width={400} height={300} transport="document-pip" syncDesignTokens={false} electron={{ autoSize: true }}>
+        <Probe />
+      </PipWrapper>
+    );
+
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        transport: 'document-pip',
+        syncDesignTokens: false,
+      })
+    );
+
+    await act(async () => {
+      await ctx!.instance.open();
+    });
+    const probeInPip = ctx!.pipDocument!.querySelector('[data-testid="sync-probe"]') as HTMLElement | null;
+    expect(probeInPip?.parentElement?.style.flex).toBe('');
+
+    await act(async () => {
+      ctx!.instance.close();
+    });
+    unmount();
+  });
+
+  it('forwards className, style, originClassName, originStyle and preserves docked flex styles for layout="fluid"', () => {
+    const originRef = React.createRef<HTMLElement>();
+    const { unmount } = render(
+      <PipWrapper
+        ref={originRef}
+        layout="fluid"
+        className="inner-panel"
+        style={{ backgroundColor: 'rgb(10, 20, 30)', flex: '2 1 0%' }}
+        originClassName="outer-origin"
+        originStyle={{ borderRadius: '8px' }}
+      >
+        <div data-testid="fluid-child">Panel</div>
+      </PipWrapper>
+    );
+
+    const originEl = originRef.current as HTMLElement;
+    const contentEl = screen.getByTestId('fluid-child').parentElement as HTMLElement;
+
+    expect(originEl).toHaveClass('outer-origin');
+    expect(originEl.style.position).toBe('relative');
+    expect(originEl.style.display).toBe('flex');
+    expect(originEl.style.flexDirection).toBe('column');
+    expect(originEl.style.minHeight).toMatch(/^0(px)?$/);
+    expect(originEl.style.minWidth).toMatch(/^0(px)?$/);
+    expect(originEl.style.flex).toContain('1');
+    expect(originEl.style.borderRadius).toBe('8px');
+
+    expect(contentEl).toHaveClass('inner-panel');
+    expect(contentEl.style.display).toBe('flex');
+    expect(contentEl.style.flexDirection).toBe('column');
+    expect(contentEl.style.minHeight).toMatch(/^0(px)?$/);
+    expect(contentEl.style.minWidth).toMatch(/^0(px)?$/);
+    // User style takes precedence over default fluid flex
+    expect(contentEl.style.flex).toContain('2');
+    expect(contentEl.style.backgroundColor).toBe('rgb(10, 20, 30)');
+
+    unmount();
+  });
+
+  it('allows originStyle to override position and leaves non-fluid layouts untouched', () => {
+    const originRef = React.createRef<HTMLElement>();
+    const { unmount } = render(
+      <PipWrapper
+        ref={originRef}
+        originStyle={{ position: 'static' }}
+        className="plain-content"
+      >
+        <div data-testid="plain-child">Plain</div>
+      </PipWrapper>
+    );
+
+    const originEl = originRef.current as HTMLElement;
+    const contentEl = screen.getByTestId('plain-child').parentElement as HTMLElement;
+
+    expect(originEl.style.position).toBe('static');
+    expect(originEl.style.display).toBe('');
+    expect(contentEl).toHaveClass('plain-content');
+    expect(contentEl.style.display).toBe('');
+
+    unmount();
+  });
+
+  it('matches docked origin aspect ratio clamped to screen bounds when layout="fluid" opens without width/height', async () => {
+    const origScreen = window.screen;
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    Object.defineProperty(window, 'screen', {
+      value: { availWidth: 1200, availHeight: 800 },
+      configurable: true,
+    });
+    HTMLElement.prototype.getBoundingClientRect = () => ({ width: 1600, height: 800 } as DOMRect);
+
+    let ctx: ReturnType<typeof usePipContext> | null = null;
+    const Probe = () => {
+      ctx = usePipContext();
+      return <div data-testid="ratio-probe">Ratio</div>;
+    };
+
+    const requestWinSpy = (window as any).documentPictureInPicture?.requestWindow;
+    requestWinSpy?.mockClear?.();
+
+    const { unmount } = render(
+      <PipWrapper layout="fluid">
+        <Probe />
+      </PipWrapper>
+    );
+
+    try {
+      await act(async () => {
+        await ctx!.instance.open();
+      });
+
+      // 1600x800 (2:1) clamped to 1200*0.85=1020 x 800*0.85=680 -> 1020x510 (exact 2:1)
+      expect(requestWinSpy).toHaveBeenCalledWith(expect.objectContaining({
+        width: 1020,
+        height: 510,
+      }));
+
+      await act(async () => {
+        ctx!.instance.close();
+      });
+    } finally {
+      unmount();
+      HTMLElement.prototype.getBoundingClientRect = origGetRect;
+      Object.defineProperty(window, 'screen', {
+        value: origScreen,
+        configurable: true,
+      });
+    }
+  });
 });

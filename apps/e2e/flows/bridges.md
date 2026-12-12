@@ -9,7 +9,7 @@ Last run: 2026-09-27 · matrix (chrome, firefox, webkit; msedge is CI-only)
 
 | ID | Scenario | Expect | Targets | Needs | Status |
 | --- | --- | --- | --- | --- | --- |
-| BR1 | Open, press Q in the "Notes" box inside PiP | The opener's window receives a forwarded (untrusted) `keydown` and `keyup` for "q" | all | docpip | pass 2026-09-29 · next-chrome next-firefox react-chrome react-firefox vanilla-chrome vanilla-firefox |
+| BR1 | Open, click the heading and press Q inside PiP | The opener's window receives a forwarded (untrusted) `keydown` and `keyup` for "q" | all | docpip | pass 2026-09-29 · next-chrome next-firefox react-chrome react-firefox vanilla-chrome vanilla-firefox |
 | BR2 | Open, dispatch a synthetic `KeyboardEvent` on the PiP window and body | Nothing is forwarded (isTrusted filter, SEC-202) | all | docpip | pass 2026-09-29 · next-chrome next-firefox react-chrome react-firefox vanilla-chrome vanilla-firefox |
 | BR3 | `forwardKeyboardEvents=false`: type in PiP | The key lands in the input; nothing reaches the opener | all | docpip | pass 2026-09-29 · next-chrome next-firefox react-chrome react-firefox vanilla-chrome vanilla-firefox |
 

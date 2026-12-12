@@ -6,6 +6,7 @@ import type { PipOptions, PipInstance, PipState } from '@pip-it-up/core';
 import { bridgeReactEvents } from './reactEventBridge';
 import { useElementSync } from './useElementSync';
 import { setErrorHandledProbe } from './errors';
+import { useSyncPipOptions } from './useSyncPipOptions';
 
 const emptyServerState: PipState = { isOpen: false, isSupported: false, pipWindow: null };
 const emptyGetState = (): PipState => emptyServerState;
@@ -31,35 +32,8 @@ export function usePip<T extends HTMLElement = HTMLDivElement>(options: PipOptio
     }
   }, [options.id, instance]);
 
-  // Sync option changes to the core instance.
-  // MAINTENANCE: If new options are added to PipOptions, add them here too.
-  useEffect(() => {
-    instance.updateOptions(options);
-  }, [
-    instance,
-    options.width,
-    options.height,
-    options.preferInitialWindowPlacement,
-    options.disallowReturnToOpener,
-    options.fixedSize,
-    options.copyStyles,
-    options.fallback,
-    options.fallbackUrl,
-    options.forceFallback,
-    options.disableVideoPip,
-    options.reserveSpace,
-    options.centerInPip,
-    options.pipBodyStyles,
-    options.forwardKeyboardEvents,
-    options.forwardPointerEvents,
-    options.restoreScroll,
-    options.restoreFocus,
-    options.onBeforeOpen,
-    options.onOpen,
-    options.onPipWindowReady,
-    options.onClose,
-    options.onError
-  ]);
+  // Sync option changes to the core instance via the shared helper covering all mutable PipOptions.
+  useSyncPipOptions(instance, options);
 
   // Lets <PipTrigger pipId> skip its own warning when onError already reports open failures.
   const onErrorRef = useRef(options.onError);

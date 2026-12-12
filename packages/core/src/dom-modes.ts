@@ -1,4 +1,5 @@
 import { isUsable } from './elements';
+import { syncShadowAdoptedStyleSheets } from './styles';
 
 export interface MoveModeDeps {
   /**
@@ -6,14 +7,21 @@ export interface MoveModeDeps {
    * a node that did not exist when the PiP window opened.
    */
   getOriginEl: () => HTMLElement | undefined;
-  /** When true, freeze the origin's box and the content's box while the content is away. */
+  /** When true, freeze the origin's box and (by default) the content's box while away. */
   reserveSpace: boolean;
+  /**
+   * When `false` (fluid PiP layouts), reserve only the origin placeholder without locking
+   * `contentEl.style.width/height` so the moved element can flex-fill a resized PiP window.
+   */
+  lockContentSize?: boolean;
   /**
    * Fallback parent when `getOriginEl()` returns nothing usable at close time. Supplied by the
    * caller so `@pip-it-up/core` never depends on the React garage module.
    * When omitted, unusable-origin teardown leaves `contentEl` in the PiP document and logs a warning.
    */
   getFallbackParent?: () => HTMLElement | undefined;
+  /** Where to mount the content in the PiP document. Default: its `<body>`. */
+  mountTarget?: HTMLElement;
 }
 
 export const applyMoveMode = (
@@ -21,7 +29,7 @@ export const applyMoveMode = (
   contentEl: HTMLElement,
   deps: MoveModeDeps,
 ): (() => void) => {
-  const { getOriginEl, reserveSpace, getFallbackParent } = deps;
+  const { getOriginEl, reserveSpace, lockContentSize = true, getFallbackParent, mountTarget } = deps;
 
   // Reservation writes inline sizes on the origin and the content while the content is away. The
   // values that were there before are saved and put back on close, so an inline size the app set
@@ -49,12 +57,15 @@ export const applyMoveMode = (
       origin.style.width = `${rect.width}px`;
       origin.style.height = `${rect.height}px`;
     }
-    savedContent = Object.fromEntries(CONTENT_PROPS.map((p) => [p, contentEl.style[p]]));
-    contentEl.style.width = `${rect.width}px`;
-    contentEl.style.height = `${rect.height}px`;
+    if (lockContentSize) {
+      savedContent = Object.fromEntries(CONTENT_PROPS.map((p) => [p, contentEl.style[p]]));
+      contentEl.style.width = `${rect.width}px`;
+      contentEl.style.height = `${rect.height}px`;
+    }
   }
 
-  pipWindow.document.body.appendChild(contentEl);
+  (mountTarget ?? pipWindow.document.body).appendChild(contentEl);
+  const restoreShadowSheets = syncShadowAdoptedStyleSheets(contentEl, pipWindow);
 
   return () => {
     let origin: HTMLElement | undefined;
@@ -68,11 +79,14 @@ export const applyMoveMode = (
       if (reservedOrigin && isUsable(reservedOrigin)) {
         for (const p of ORIGIN_PROPS) reservedOrigin.style[p] = savedOrigin[p] ?? '';
       }
-      for (const p of CONTENT_PROPS) contentEl.style[p] = savedContent[p] ?? '';
+      if (lockContentSize) {
+        for (const p of CONTENT_PROPS) contentEl.style[p] = savedContent[p] ?? '';
+      }
     }
 
     if (isUsable(origin)) {
       origin.appendChild(contentEl);
+      restoreShadowSheets();
       return;
     }
 
@@ -84,6 +98,7 @@ export const applyMoveMode = (
     }
     if (isUsable(fallback)) {
       fallback.appendChild(contentEl);
+      restoreShadowSheets();
       return;
     }
 
@@ -104,8 +119,8 @@ export const applyMoveMode = (
  * Note: Clone mode is only available via the vanilla `createPip()` API.
  * The React `<PipWrapper>` always uses portal mode internally.
  */
-export const applyCloneMode = (pipWindow: Window, contentEl: HTMLElement) => {
+export const applyCloneMode = (pipWindow: Window, contentEl: HTMLElement, mountTarget?: HTMLElement) => {
   const clone = contentEl.cloneNode(true);
-  pipWindow.document.body.appendChild(clone);
+  (mountTarget ?? pipWindow.document.body).appendChild(clone);
   return () => { clone.parentNode?.removeChild(clone); };
 };

@@ -55,7 +55,35 @@ export const startPointerBridge = (
     const e = event as PointerEvent;
     // Security: only forward real user-initiated events.
     if (!e.isTrusted) return;
-    forward(new PointerEvent(e.type, initFrom(e, POINTER_FIELDS) as PointerEventInit));
+    const init = initFrom(e, POINTER_FIELDS) as PointerEventInit;
+    let clonedCoalesced: PointerEvent[] | undefined;
+    if (e.type === 'pointermove' && typeof e.getCoalescedEvents === 'function') {
+      try {
+        const rawCoalesced = e.getCoalescedEvents();
+        clonedCoalesced =
+          rawCoalesced && rawCoalesced.length > 0
+            ? rawCoalesced.map(
+                (ce) => new PointerEvent(ce.type || e.type, initFrom(ce, POINTER_FIELDS) as PointerEventInit)
+              )
+            : [new PointerEvent(e.type, init)];
+        init.coalescedEvents = clonedCoalesced;
+      } catch {
+        // Fallback if getCoalescedEvents throws on synthetic/partial event
+      }
+    }
+    const clone = new PointerEvent(e.type, init);
+    if (
+      clonedCoalesced &&
+      typeof clone.getCoalescedEvents === 'function' &&
+      clone.getCoalescedEvents().length === 0
+    ) {
+      Object.defineProperty(clone, 'getCoalescedEvents', {
+        value: () => clonedCoalesced!,
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    forward(clone);
   };
 
   const handleMouseEvent = (event: Event) => {

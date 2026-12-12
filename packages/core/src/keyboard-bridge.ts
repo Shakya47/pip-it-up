@@ -10,16 +10,36 @@
  * bridges opener -> PiP as well, the isTrusted guard makes an infinite echo impossible.
  * Removing the guard would therefore introduce both a spoofing vector AND an event storm.
  *
+ * Dispatch target: dispatches on `openerWindow.document.body` (falling back to
+ * `openerWindow.document` or `openerWindow`) with `bubbles: true` so listeners registered on
+ * `document.body`, `document` (e.g. `hotkeys-js`, `tinykeys`, `mousetrap`), AND `window` all
+ * receive the forwarded keystroke via standard DOM bubbling.
+ *
  * Privacy: see PipOptions.forwardKeyboardEvents. Every forwarded keystroke is observable by
- * any opener-side window listener.
+ * any opener-side listener.
  */
+const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+
+const isEditableTarget = (target: EventTarget | null): boolean => {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean };
+  return (
+    Boolean(el.isContentEditable) ||
+    (typeof el.tagName === 'string' && EDITABLE_TAGS.has(el.tagName.toUpperCase()))
+  );
+};
+
 export const startKeyboardBridge = (
   pipWindow: Window,
   openerWindow: Window = window,
   signal?: AbortSignal,
 ) => {
   const handleKey = (e: KeyboardEvent) => {
-    if (!e.isTrusted) return;
+    if (!e.isTrusted || e.defaultPrevented) return;
+    const primaryTarget = (typeof e.composedPath === 'function' ? e.composedPath()[0] : null) ?? e.target;
+    if (isEditableTarget(primaryTarget) && !e.metaKey && !e.ctrlKey && !e.altKey && e.key !== 'Escape') {
+      return;
+    }
 
     const init: KeyboardEventInit = {
       key: e.key,
@@ -35,15 +55,18 @@ export const startKeyboardBridge = (
       cancelable: true,
       composed: true,
     };
-    
+
     const cloneEvent = new KeyboardEvent(e.type, init);
     Object.defineProperties(cloneEvent, {
       keyCode: { get: () => e.keyCode },
       charCode: { get: () => e.charCode },
       which: { get: () => e.which },
+      pipItUpBridged: { value: true, enumerable: false, writable: false, configurable: false },
     });
 
-    const canceled = !openerWindow.dispatchEvent(cloneEvent);
+    const target: EventTarget =
+      openerWindow.document?.body || openerWindow.document || openerWindow;
+    const canceled = !target.dispatchEvent(cloneEvent);
     if (canceled) {
       e.preventDefault();
     }

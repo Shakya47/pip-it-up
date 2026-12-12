@@ -1923,4 +1923,127 @@ describe('the session closed before open() returned', () => {
     pip.close();
     expect(hook).toHaveBeenCalledTimes(2);
   });
+
+  describe('matchOriginSize & fluid aspect-ratio clamping', () => {
+    const stubScreen = (availWidth: number, availHeight: number) => {
+      const origScreen = window.screen;
+      Object.defineProperty(window, 'screen', {
+        value: { availWidth, availHeight },
+        configurable: true,
+      });
+      return () => {
+        Object.defineProperty(window, 'screen', {
+          value: origScreen,
+          configurable: true,
+        });
+      };
+    };
+
+    it('preserves aspect ratio while clamping proportionally to screen bounds in Document PiP', async () => {
+      const restoreScreen = stubScreen(1440, 900);
+      const mockWin: any = new EventTarget();
+      mockWin.document = {
+        head: document.createElement('head'),
+        body: document.createElement('body'),
+        documentElement: document.createElement('html'),
+      };
+      const mockRequestWindow = vi.fn().mockResolvedValue(mockWin as Window);
+      (window as any).documentPictureInPicture.requestWindow = mockRequestWindow;
+
+      try {
+        // 2000x1000 (2:1) clamped to 1440*0.85=1224 x 900*0.85=765 -> 1224x612 (exact 2:1)
+        const contentEl = document.createElement('div');
+        contentEl.getBoundingClientRect = () => ({ width: 2000, height: 1000 } as DOMRect);
+
+        const pip = createPip({ layout: 'fluid' });
+        await pip.open({ contentEl });
+
+        expect(mockRequestWindow).toHaveBeenCalledWith(expect.objectContaining({
+          width: 1224,
+          height: 612,
+        }));
+        pip.close();
+      } finally {
+        restoreScreen();
+      }
+    });
+
+    it('applies matchOriginSize and custom maxScreenRatio to Electron popup features', async () => {
+      const restoreScreen = stubScreen(1600, 1000);
+      const mockDoc = {
+        createElement: (tag: string) => document.createElement(tag),
+        querySelector: () => null,
+        head: document.createElement('head'),
+        body: document.createElement('body'),
+        documentElement: document.createElement('html'),
+      };
+      const mockPopup: any = new EventTarget();
+      mockPopup.document = mockDoc;
+      mockPopup.closed = false;
+      mockPopup.close = vi.fn(() => { mockPopup.closed = true; });
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(mockPopup);
+
+      try {
+        // 1500x1000 (3:2) clamped to 1600*0.5=800 x 1000*0.5=500 -> 750x500 (exact 3:2)
+        const contentEl = document.createElement('div');
+        contentEl.getBoundingClientRect = () => ({ width: 1500, height: 1000 } as DOMRect);
+
+        const pip = createPip({
+          transport: 'electron-window',
+          matchOriginSize: true,
+          maxScreenRatio: 0.5,
+        });
+        await pip.open({ contentEl });
+
+        expect(openSpy).toHaveBeenCalledWith(
+          'about:blank',
+          expect.stringMatching(/^pip-it-up-/),
+          expect.stringContaining('width=750,height=500')
+        );
+        pip.close();
+      } finally {
+        openSpy.mockRestore();
+        restoreScreen();
+      }
+    });
+
+    it('scales tiny rects up proportionally to 320x240 minimums and falls back to 900x600 on 0x0 rect', async () => {
+      const restoreScreen = stubScreen(1440, 900);
+      const mockWin: any = new EventTarget();
+      mockWin.document = {
+        head: document.createElement('head'),
+        body: document.createElement('body'),
+        documentElement: document.createElement('html'),
+      };
+      const mockRequestWindow = vi.fn().mockResolvedValue(mockWin as Window);
+      (window as any).documentPictureInPicture.requestWindow = mockRequestWindow;
+
+      try {
+        // Tiny 200x100 (2:1) scales up to 480x240 (preserves 2:1, meets 320x240 minimum)
+        const tinyEl = document.createElement('div');
+        tinyEl.getBoundingClientRect = () => ({ width: 200, height: 100 } as DOMRect);
+        const pipTiny = createPip({ matchOriginSize: true });
+        await pipTiny.open({ contentEl: tinyEl });
+        expect(mockRequestWindow).toHaveBeenCalledWith(expect.objectContaining({
+          width: 480,
+          height: 240,
+        }));
+        pipTiny.close();
+
+        // 0x0 rect falls back gracefully to default 900x600
+        mockRequestWindow.mockClear();
+        const zeroEl = document.createElement('div');
+        zeroEl.getBoundingClientRect = () => ({ width: 0, height: 0 } as DOMRect);
+        const pipZero = createPip({ layout: 'fluid' });
+        await pipZero.open({ contentEl: zeroEl });
+        expect(mockRequestWindow).toHaveBeenCalledWith(expect.objectContaining({
+          width: 900,
+          height: 600,
+        }));
+        pipZero.close();
+      } finally {
+        restoreScreen();
+      }
+    });
+  });
 });

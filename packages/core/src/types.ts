@@ -3,15 +3,61 @@ import './global.d.ts';
 export type FallbackMode = "new-tab" | "none" | ((ctx: { contentEl?: HTMLElement; originEl?: HTMLElement; resolvedOptions: PipOptions }) => (() => void) | void);
 export type DomMode = "move" | "clone" | "portal";
 export type CopyStylesMode = "once" | "sync";
+export type PipTransport = "auto" | "document-pip" | "electron-window" | "video-pip";
+export type ActivePipTransport = "document-pip" | "electron-window" | "video-pip" | "custom";
+export type PipLayoutMode = "fluid" | "fit-content";
+
+export interface PipElectronOptions {
+  dragHeader?: boolean;
+  dragHeaderTitle?: string;
+  /**
+   * Automatically resize the Electron popup to match its content via `ResizeObserver`.
+   * Defaults to `false` when explicit `width`/`height` or `layout: 'fluid'` is set, and
+   * `true` when no dimensions are provided.
+   */
+  autoSize?: boolean;
+}
 
 export interface PipOptions {
   id?: string;
   width?: number;
   height?: number;
+  /**
+   * Measure the target/origin element's bounding rect right before opening and preserve its
+   * docked aspect ratio while clamping proportionally to `screen.availWidth * maxScreenRatio`
+   * and `screen.availHeight * maxScreenRatio` (minimum `320x240`).
+   * Automatically enabled when `layout: 'fluid'` is set without explicit `width`/`height`
+   * unless `matchOriginSize: false` is passed.
+   */
+  matchOriginSize?: boolean;
+  /**
+   * Maximum fraction of `screen.availWidth` / `screen.availHeight` used when `matchOriginSize`
+   * clamps the PiP window dimensions. Default `0.85`.
+   */
+  maxScreenRatio?: number;
+  /**
+   * Controls how content sizes inside the PiP window:
+   * - `'fluid'`: fills the window viewport as a flex column (`100vh`) so nested `h-full`
+   *   and `overflow-y-auto` containers scroll without window resize jitter.
+   * - `'fit-content'`: shrink-wraps Electron popups to natural content size.
+   * When omitted, explicit `width`/`height` uses `'fluid'` while un-sized Electron popups
+   * auto-fit content.
+   */
+  layout?: PipLayoutMode;
+  transport?: PipTransport;
+  electron?: PipElectronOptions;
   preferInitialWindowPlacement?: boolean;
   disallowReturnToOpener?: boolean;
   fixedSize?: boolean;
   copyStyles?: CopyStylesMode;
+  /**
+   * Automatically bridge host design tokens (e.g. Tailwind v3 bare HSL channels or
+   * Tailwind v4 OKLCH tokens like `--card`, `--primary`, `--border`) into `--pip-*`
+   * custom properties on the PiP document root. Prevents CSS computed-value invalidation (IACVT)
+   * which produces transparent backgrounds in Tailwind v3 + shadcn/ui projects.
+   * Enabled by default; set to `false` to opt out.
+   */
+  syncDesignTokens?: boolean;
   mode?: DomMode;
   fallback?: FallbackMode;
   /**
@@ -87,6 +133,10 @@ export interface PipState {
    */
   isSupported: boolean;
   pipWindow: Window | null;
+  /**
+   * The active or resolved transport servicing this PiP instance.
+   */
+  transport?: ActivePipTransport;
 }
 
 /**
