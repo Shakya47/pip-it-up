@@ -19,6 +19,7 @@ button, a, input, textarea, select, label, [role="button"], [data-no-drag="true"
 
 [data-pip-drag-header] {
   -webkit-app-region: drag;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -89,6 +90,15 @@ button, a, input, textarea, select, label, [role="button"], [data-no-drag="true"
   width: fit-content;
   height: fit-content;
 }
+
+[data-pip-fluid-root] {
+  flex: 1 1 0%;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
 `;
 
 export interface ElectronChromeOptions {
@@ -107,7 +117,9 @@ export const injectElectronChrome = (win: Window, opts: ElectronChromeOptions): 
     style.setAttribute('data-pip-drag-protection', 'true');
     style.textContent = CHROME_CSS;
     win.document.head.appendChild(style);
-  } catch {}
+  } catch {
+    // Window head access fallback
+  }
 
   if (!opts.dragHeader) return;
   try {
@@ -128,7 +140,16 @@ export const injectElectronChrome = (win: Window, opts: ElectronChromeOptions): 
     header.appendChild(closeBtn);
 
     win.document.body.prepend(header);
-  } catch {}
+  } catch {
+    // Window body access fallback
+  }
+};
+
+const createBodyWrapper = (win: Window, attr: string): { el: HTMLElement; dispose: () => void } => {
+  const el = win.document.createElement('div');
+  el.setAttribute(attr, 'true');
+  win.document.body.appendChild(el);
+  return { el, dispose: () => el.parentNode?.removeChild(el) };
 };
 
 /**
@@ -136,12 +157,16 @@ export const injectElectronChrome = (win: Window, opts: ElectronChromeOptions): 
  * Measuring `contentEl` directly fails for block elements (they stretch to the viewport width),
  * and measuring `<body>` is circular: the body fills the window, so each resize grows it.
  */
-export const createFitContentWrapper = (win: Window): { el: HTMLElement; dispose: () => void } => {
-  const el = win.document.createElement('div');
-  el.setAttribute('data-pip-fit-content', 'true');
-  win.document.body.appendChild(el);
-  return { el, dispose: () => el.parentNode?.removeChild(el) };
-};
+export const createFitContentWrapper = (win: Window): { el: HTMLElement; dispose: () => void } =>
+  createBodyWrapper(win, 'data-pip-fit-content');
+
+/**
+ * A flex-filling container mounted below the drag header in fluid Electron popups so
+ * full-height scrollable panels (`h-full`, `flex-1`, `overflow-y-auto`) size against the
+ * remaining viewport height without overlapping the drag bar.
+ */
+export const createFluidContentWrapper = (win: Window): { el: HTMLElement; dispose: () => void } =>
+  createBodyWrapper(win, 'data-pip-fluid-root');
 
 /**
  * Resizes the popup to `target` plus window chrome and the drag header.

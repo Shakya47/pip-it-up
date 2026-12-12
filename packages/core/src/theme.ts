@@ -1,6 +1,112 @@
 import { THEME_BG_ALPHA_THRESHOLD, THEME_DARK_LUMINANCE_THRESHOLD } from './constants';
 export type PipTheme = 'light' | 'dark';
 
+export const TOKEN_MAP: Record<string, string[]> = {
+  '--pip-bg': ['--card', '--background'],
+  '--pip-fg': ['--card-foreground', '--foreground'],
+  '--pip-muted': ['--muted'],
+  '--pip-muted-fg': ['--muted-foreground'],
+  '--pip-border': ['--border'],
+  '--pip-accent': ['--primary'],
+  '--pip-accent-fg': ['--primary-foreground'],
+};
+
+/**
+ * Validates and normalizes raw CSS custom property values into valid CSS color strings.
+ * Safely handles Tailwind v3 bare HSL channels ("222.2 47.4% 11.2%"), Tailwind v4 OKLCH/hex,
+ * and standard CSS colors while rejecting malicious values (e.g. `url()` injection).
+ */
+export function normalizeColorToken(raw?: string | null): string | null {
+  if (!raw) return null;
+  const value = raw.trim();
+  if (!value) return null;
+
+  // Security guard: reject url() or injection characters (mitigates CSS exfiltration)
+  if (/url\s*\(|[<>{};]/i.test(value)) return null;
+
+  // Reject CSS-wide keywords so candidate fallback (e.g. --card -> --background) continues
+  if (/^(inherit|initial|unset|revert|revert-layer)$/i.test(value)) return null;
+
+  const hasPercentChannels = /^\S+\s+[\d.]+%\s+[\d.]+%/.test(value);
+
+  // 1. In browser environments with CSS.supports:
+  if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function') {
+    // Valid CSS color as-is (Tailwind v4 OKLCH, hex, rgb(), hsl())
+    if (CSS.supports('color', value)) return value;
+
+    // Distinguish bare HSL channels ("222.2 47.4% 11.2%") from bare RGB triplets ("30 41 59")
+    // In CSS Color 4, hsl() accepts unitless numbers so bare RGB triplets would falsely validate as hsl()
+    if (hasPercentChannels && CSS.supports('color', `hsl(${value})`)) return `hsl(${value})`;
+    if (!hasPercentChannels && CSS.supports('color', `rgb(${value})`)) return `rgb(${value})`;
+    if (CSS.supports('color', `hsl(${value})`)) return `hsl(${value})`;
+    if (CSS.supports('color', `oklch(${value})`)) return `oklch(${value})`;
+
+    return null;
+  }
+
+  // 2. Headless/SSR/test environment fallback when CSS.supports is not available (e.g. jsdom)
+  if (/^(#[0-9a-f]{3,8}|(rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|color)\s*\([^()]*\))$/i.test(value)) {
+    return value;
+  }
+  if (hasPercentChannels && /^[\d.]+(?:deg|rad|grad|turn)?\s+[\d.]+%\s+[\d.]+%(\s*\/\s*[\d.]+%?)?$/.test(value)) {
+    return `hsl(${value})`;
+  }
+  if (/^[\d.]+\s+[\d.]+\s+[\d.]+(\s*\/\s*[\d.]+%?)?$/.test(value)) {
+    return `rgb(${value})`;
+  }
+
+  return null;
+}
+
+/**
+ * Bridges host design tokens (Tailwind v3 bare HSL channels, Tailwind v4 OKLCH, hex, etc.)
+ * into --pip-* CSS custom properties on targetRoot, preventing computed-value invalidation (IACVT)
+ * which turns backgrounds transparent in Tailwind v3 + shadcn/ui.
+ */
+export function syncPipDesignTokens(sourceRoot: HTMLElement, targetRoot: HTMLElement): void {
+  if (!sourceRoot || !targetRoot) return;
+
+  const win = sourceRoot.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+  if (!win || typeof win.getComputedStyle !== 'function') return;
+
+  try {
+    const styles = win.getComputedStyle(sourceRoot);
+
+    for (const [pipVar, candidates] of Object.entries(TOKEN_MAP)) {
+      const inlineOverride = (sourceRoot.style?.getPropertyValue?.(pipVar) || '').trim();
+      if (inlineOverride) {
+        // Explicit inline override on sourceRoot: mirror it directly onto targetRoot
+        targetRoot.style.setProperty(pipVar, inlineOverride);
+        continue;
+      }
+
+      const computedOverride = (styles.getPropertyValue(pipVar) || '').trim();
+      if (computedOverride) {
+        // Explicit stylesheet override on host: remove any inline bridge property
+        // so the copied stylesheet rule cascades onto targetRoot naturally
+        targetRoot.style.removeProperty(pipVar);
+        continue;
+      }
+
+      let matched = false;
+      for (const candidate of candidates) {
+        const raw = styles.getPropertyValue(candidate) || sourceRoot.style?.getPropertyValue?.(candidate);
+        const resolved = normalizeColorToken(raw);
+        if (resolved) {
+          targetRoot.style.setProperty(pipVar, resolved);
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        targetRoot.style.removeProperty(pipVar);
+      }
+    }
+  } catch {
+    // Restricted or detached DOM fallback
+  }
+}
+
 /**
  * Parses color strings like "rgb(255, 255, 255)", "rgba(0, 0, 0, 0)", "#fff", "#ffffff".
  * Returns { r, g, b, a } or null if transparent / unparseable.

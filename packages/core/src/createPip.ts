@@ -8,7 +8,7 @@ import { snapshotScrollFocus } from './focus-scroll';
 import { attachFixedSizeGuard } from './fixed-size';
 import { executeFallback, resolveFallbackUrl } from './fallback';
 import { CLOSE_POLL_MS } from './constants';
-import { injectElectronChrome, createFitContentWrapper, startElectronAutoSize } from './electron-chrome';
+import { injectElectronChrome, createFitContentWrapper, createFluidContentWrapper, startElectronAutoSize } from './electron-chrome';
 import { mergeElements, ELEMENT_SLOTS } from './elements';
 import type { PipOpenErrorCode, PipOptions, PipInstance, PipState, PipElements, ElementPatch, ElementSlot, ElementRegistration, PipTeardownHook, ActivePipTransport } from './types';
 
@@ -39,6 +39,70 @@ let idCounter = 0;
 
 /** Value of the `data-pip-state` attribute core stamps on the origin and the PiP document. */
 type PipDomState = 'open' | 'closed' | 'opening';
+
+const MIN_MATCHED_WIDTH = 320;
+const MIN_MATCHED_HEIGHT = 240;
+const DEFAULT_MAX_SCREEN_RATIO = 0.85;
+
+const measurePositiveRect = (el?: HTMLElement): { width: number; height: number } | null => {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+  try {
+    const rect = el.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      return { width: rect.width, height: rect.height };
+    }
+  } catch {
+    // Detached element fallback
+  }
+  return null;
+};
+
+const resolveOriginMatchedSize = (
+  rect: { width: number; height: number },
+  maxScreenRatio?: number
+): { width: number; height: number } => {
+  const ratio =
+    typeof maxScreenRatio === 'number' &&
+    Number.isFinite(maxScreenRatio) &&
+    maxScreenRatio > 0 &&
+    maxScreenRatio <= 1
+      ? maxScreenRatio
+      : DEFAULT_MAX_SCREEN_RATIO;
+
+  const availW = typeof window !== 'undefined' ? window.screen?.availWidth : 0;
+  const availH = typeof window !== 'undefined' ? window.screen?.availHeight : 0;
+  const maxW = availW > 0 ? Math.floor(availW * ratio) : 1600;
+  const maxH = availH > 0 ? Math.floor(availH * ratio) : 1200;
+
+  let w = rect.width;
+  let h = rect.height;
+
+  // Scale down proportionally first to fit within screen bounds while preserving aspect ratio.
+  const downScale = Math.min(1, maxW / w, maxH / h);
+  w *= downScale;
+  h *= downScale;
+
+  // Scale up proportionally if below sensible minimums, then clamp to screen bounds.
+  const minW = Math.min(MIN_MATCHED_WIDTH, maxW);
+  const minH = Math.min(MIN_MATCHED_HEIGHT, maxH);
+  const upScale = Math.max(1, minW / w, minH / h);
+  w *= upScale;
+  h *= upScale;
+
+  return {
+    width: Math.min(maxW, Math.max(minW, Math.round(w))),
+    height: Math.min(maxH, Math.max(minH, Math.round(h))),
+  };
+};
+
+export const isFluidPipLayout = (
+  options: Pick<PipOptions, 'fixedSize' | 'layout' | 'width' | 'height' | 'electron'>
+): boolean =>
+  !options.fixedSize &&
+  (options.layout === 'fluid' ||
+    (options.layout !== 'fit-content' &&
+      (options.width !== undefined || options.height !== undefined) &&
+      options.electron?.autoSize !== true));
 
 export const createPip = (initOptions: PipOptions = {}): PipInstance => {
   const options = { ...initOptions };
@@ -124,7 +188,9 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
       let theme: string | undefined;
       try {
         theme = detectInheritedTheme(targetOrigin.ownerDocument ?? window.document);
-      } catch {}
+      } catch {
+        // Restricted or detached document fallback
+      }
       stamp(targetOrigin, theme);
     }
     if (winInstance && !winInstance.closed && winInstance.document) {
@@ -132,7 +198,9 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
         // data-pip-theme on the PiP root is owned by the styles sync, which tracks opener changes.
         stamp(winInstance.document.documentElement);
         stamp(winInstance.document.body);
-      } catch {}
+      } catch {
+        // Cross-window access fallback
+      }
     }
   };
 
@@ -463,7 +531,21 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
       let reqWidth = options.width;
       let reqHeight = options.height;
 
-      if ((!reqWidth || !reqHeight) && contentEl) {
+      const shouldMatchOriginSize =
+        options.matchOriginSize === true ||
+        (options.matchOriginSize !== false &&
+          options.layout === 'fluid' &&
+          options.width === undefined &&
+          options.height === undefined);
+
+      if (shouldMatchOriginSize && (!reqWidth || !reqHeight)) {
+        const measured = measurePositiveRect(contentEl) ?? measurePositiveRect(originEl);
+        if (measured) {
+          const matched = resolveOriginMatchedSize(measured, options.maxScreenRatio);
+          reqWidth = reqWidth || matched.width;
+          reqHeight = reqHeight || matched.height;
+        }
+      } else if ((!reqWidth || !reqHeight) && contentEl) {
         const rect = contentEl.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
           reqWidth = reqWidth || Math.max(300, Math.min(1600, Math.round(rect.width)));
@@ -509,7 +591,9 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
         if (win.document?.documentElement && typeof win.document.documentElement.setAttribute === 'function') {
           win.document.documentElement.setAttribute('data-pip-theme', detectInheritedTheme(window.document));
         }
-      } catch {}
+      } catch {
+        // Detached or closed window fallback
+      }
 
       if (isStale()) throw abortError();
 
@@ -553,18 +637,31 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
       }
 
       const copyMode = options.copyStyles || 'sync';
+      const syncDesignTokens = options.syncDesignTokens !== false;
       if (copyMode === 'sync') {
-        disposers.push(startStylesSync(win));
+        disposers.push(startStylesSync(win, { syncDesignTokens }));
       } else {
-        copyStylesOnce(win);
+        copyStylesOnce(win, { syncDesignTokens });
       }
+
+      const isFluidLayout = isFluidPipLayout(options);
 
       // Electron auto-sizing measures a fit-content wrapper the content is mounted into.
       // Pushed before the DOM-mode disposer so (LIFO) it is removed after the content moves back.
-      const autoSize = isElecTransport && !options.fixedSize && !!contentEl && typeof ResizeObserver !== 'undefined';
+      const autoSize =
+        isElecTransport &&
+        !options.fixedSize &&
+        !isFluidLayout &&
+        options.electron?.autoSize !== false &&
+        !!contentEl &&
+        typeof ResizeObserver !== 'undefined';
       let mountTarget: HTMLElement | undefined;
       if (autoSize) {
         const wrapper = createFitContentWrapper(win);
+        mountTarget = wrapper.el;
+        disposers.push(wrapper.dispose);
+      } else if (isElecTransport && isFluidLayout && !options.centerInPip && contentEl) {
+        const wrapper = createFluidContentWrapper(win);
         mountTarget = wrapper.el;
         disposers.push(wrapper.dispose);
       }
@@ -578,13 +675,14 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
           getOriginEl: () => callOriginEl ?? defaultElements.originEl,
           getFallbackParent: () => openParent,
           reserveSpace,
+          lockContentSize: !isFluidLayout,
         }));
       } else if (contentEl && mode === 'clone') {
         disposers.push(applyCloneMode(win, contentEl, mountTarget));
       }
 
+      const dragHeader = isElecTransport && options.electron?.dragHeader !== false;
       if (isElecTransport) {
-        const dragHeader = options.electron?.dragHeader !== false;
         injectElectronChrome(win, {
           dragHeader,
           title: options.electron?.dragHeaderTitle ?? (window.document?.title || 'Picture-in-Picture'),
@@ -602,10 +700,15 @@ export const createPip = (initOptions: PipOptions = {}): PipInstance => {
           padding: '0',
           boxSizing: 'border-box',
           width: options.fixedSize ? `${width}px` : '100%',
-          height: options.fixedSize ? `${height}px` : 'auto',
-          overflow: options.fixedSize ? 'hidden' : 'auto',
+          height: options.fixedSize ? `${height}px` : (isFluidLayout ? '100vh' : 'auto'),
+          overflow: options.fixedSize || isFluidLayout ? 'hidden' : 'auto',
+          ...(isFluidLayout && !options.centerInPip ? {
+            display: 'flex',
+            flexDirection: 'column',
+          } : {}),
           ...(options.centerInPip ? {
             display: 'flex',
+            ...(dragHeader ? { flexDirection: 'column' } : {}),
             alignItems: 'center',
             justifyContent: 'center',
             minHeight: '100vh',

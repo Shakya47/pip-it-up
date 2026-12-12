@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPip } from '../src/createPip';
 import { isElectron } from '../src/support';
-import { registerPipItUpWindowHandler } from '../src/electron';
+import { registerPipItUpWindowHandler, handlePipItUpWindowOpen, attachPipItUpWindowHooks, isPipItUpPopup } from '../src/electron';
 
 describe('Electron transport & helper', () => {
   const originalUserAgent = navigator.userAgent;
@@ -277,6 +277,193 @@ describe('Electron transport & helper', () => {
 
       expect(observed).not.toContain(mockDoc.body);
       pip.close();
+    });
+
+    it('supports composable handlePipItUpWindowOpen, backgroundColor, fallback, and macOS full-screen workspaces', () => {
+      const pipDetails = { url: 'about:blank', frameName: 'pip-it-up-thread-1', features: 'popup=yes,pipitup=true' };
+      const externalDetails = { url: 'https://github.com/pingdotgg/t3code', frameName: '', features: '' };
+
+      expect(isPipItUpPopup(pipDetails)).toBe(true);
+      expect(isPipItUpPopup(externalDetails)).toBe(false);
+
+      const pipRes = handlePipItUpWindowOpen(pipDetails, { backgroundColor: '#09090b' });
+      expect(pipRes).toMatchObject({
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          alwaysOnTop: true,
+          frame: false,
+          backgroundColor: '#09090b',
+        },
+      });
+      expect(handlePipItUpWindowOpen(externalDetails)).toBeNull();
+
+      let handler: any = null;
+      const listeners: Record<string, (...a: any[]) => void> = {};
+      const wc = {
+        setWindowOpenHandler: vi.fn((fn) => { handler = fn; }),
+        on: vi.fn((evt: string, fn: (...a: any[]) => void) => { listeners[evt] = fn; }),
+      };
+
+      const fallbackSpy = vi.fn(() => ({ action: 'deny' as const }));
+      registerPipItUpWindowHandler(wc, {
+        alwaysOnTopLevel: 'floating',
+        backgroundColor: '#09090b',
+        fallback: fallbackSpy,
+      });
+
+      expect(handler(externalDetails)).toEqual({ action: 'deny' });
+      expect(fallbackSpy).toHaveBeenCalledWith(externalDetails);
+
+      const pipChild = { setAlwaysOnTop: vi.fn(), setVisibleOnAllWorkspaces: vi.fn() };
+      listeners['did-create-window'](pipChild, pipDetails);
+      expect(pipChild.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating');
+      expect(pipChild.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, {
+        visibleOnFullScreen: true,
+        skipTransformProcessType: true,
+      });
+
+      const listeners2: Record<string, (...a: any[]) => void> = {};
+      attachPipItUpWindowHooks(
+        { on: (evt: string, fn: (...a: any[]) => void) => { listeners2[evt] = fn; } },
+        { visibleOnAllWorkspaces: false }
+      );
+      const noSpaceChild = { setAlwaysOnTop: vi.fn(), setVisibleOnAllWorkspaces: vi.fn() };
+      listeners2['did-create-window'](noSpaceChild, pipDetails);
+      expect(noSpaceChild.setVisibleOnAllWorkspaces).not.toHaveBeenCalled();
+    });
+
+    it('uses fluid flex layout without fit-content ResizeObserver when explicit dimensions or layout="fluid" are passed', async () => {
+      const { popup, mockDoc } = makePopup();
+      vi.spyOn(window, 'open').mockReturnValue(popup);
+      const contentEl = document.createElement('div');
+      const pip = createPip({ transport: 'electron-window', width: 420, height: 580 });
+      await pip.open({ contentEl });
+
+      expect(observed).toHaveLength(0);
+      const fluidRoot = mockDoc.body.querySelector('[data-pip-fluid-root]');
+      expect(fluidRoot).toBeTruthy();
+      expect(fluidRoot?.firstElementChild).toBe(contentEl);
+      expect(mockDoc.body.style.display).toBe('flex');
+      expect(mockDoc.body.style.flexDirection).toBe('column');
+      expect(mockDoc.body.style.height).toBe('100vh');
+
+      pip.close();
+      expect(fluidRoot?.isConnected).toBe(false);
+    });
+
+    it('attaches did-create-window only once per webContents, stacks centerInPip below dragHeader, and avoids locking fluid move-mode content size', async () => {
+      const wc = { on: vi.fn(), setWindowOpenHandler: vi.fn() };
+      registerPipItUpWindowHandler(wc);
+      registerPipItUpWindowHandler(wc);
+      attachPipItUpWindowHooks(wc);
+      expect(wc.on).toHaveBeenCalledTimes(1);
+
+      const { popup, mockDoc } = makePopup();
+      vi.spyOn(window, 'open').mockReturnValue(popup);
+      const originEl = document.createElement('div');
+      const contentEl = document.createElement('div');
+      contentEl.getBoundingClientRect = () => ({ width: 320, height: 180 } as DOMRect);
+      originEl.appendChild(contentEl);
+      document.body.appendChild(originEl);
+
+      const pip = createPip({ transport: 'electron-window', width: 500, height: 500, mode: 'move', centerInPip: true });
+      await pip.open({ contentEl, originEl });
+
+      expect(mockDoc.body.style.flexDirection).toBe('column');
+      expect(contentEl.style.width).toBe('');
+      expect(contentEl.style.height).toBe('');
+      expect(originEl.style.width).toBe('320px');
+
+      pip.close();
+      originEl.remove();
+    });
+
+    it('defers popup show and runs setVisibleOnAllWorkspaces and setAlwaysOnTop strictly before showInactive on macOS', () => {
+      const origProcess = (globalThis as any).process;
+      (globalThis as any).process = { ...(origProcess ?? {}), platform: 'darwin' };
+      try {
+        const pipDetails = { url: 'about:blank', frameName: 'pip-it-up-space-1', features: 'popup=yes,pipitup=true' };
+        let handler: any = null;
+        const listeners: Record<string, (...a: any[]) => void> = {};
+        const wc = {
+          setWindowOpenHandler: vi.fn((fn) => { handler = fn; }),
+          on: vi.fn((evt: string, fn: (...a: any[]) => void) => { listeners[evt] = fn; }),
+        };
+
+        registerPipItUpWindowHandler(wc);
+
+        const openResult = handler(pipDetails);
+        expect(openResult.action).toBe('allow');
+        expect(openResult.overrideBrowserWindowOptions.show).toBe(false);
+        expect(openResult.overrideBrowserWindowOptions.type).toBe('panel');
+
+        const callOrder: string[] = [];
+        const child = {
+          setVisibleOnAllWorkspaces: vi.fn(() => { callOrder.push('setVisibleOnAllWorkspaces'); }),
+          setAlwaysOnTop: vi.fn(() => { callOrder.push('setAlwaysOnTop'); }),
+          showInactive: vi.fn(() => { callOrder.push('showInactive'); }),
+          show: vi.fn(() => { callOrder.push('show'); }),
+        };
+
+        listeners['did-create-window'](child, pipDetails);
+
+        expect(child.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, {
+          visibleOnFullScreen: true,
+          skipTransformProcessType: true,
+        });
+        expect(child.setAlwaysOnTop).toHaveBeenCalledWith(true, 'screen-saver');
+        expect(child.showInactive).toHaveBeenCalledTimes(1);
+        expect(child.show).not.toHaveBeenCalled();
+        expect(callOrder).toEqual(['setVisibleOnAllWorkspaces', 'setAlwaysOnTop', 'showInactive']);
+
+        // Falls back to show() when showInactive is unavailable
+        const fallbackOrder: string[] = [];
+        const fallbackChild = {
+          setVisibleOnAllWorkspaces: vi.fn(() => { fallbackOrder.push('setVisibleOnAllWorkspaces'); }),
+          setAlwaysOnTop: vi.fn(() => { fallbackOrder.push('setAlwaysOnTop'); }),
+          show: vi.fn(() => { fallbackOrder.push('show'); }),
+        };
+        listeners['did-create-window'](fallbackChild, pipDetails);
+        expect(fallbackChild.show).toHaveBeenCalledTimes(1);
+        expect(fallbackOrder).toEqual(['setVisibleOnAllWorkspaces', 'setAlwaysOnTop', 'show']);
+      } finally {
+        if (origProcess === undefined) {
+          delete (globalThis as any).process;
+        } else {
+          (globalThis as any).process = origProcess;
+        }
+      }
+    });
+
+    it('does not strand hidden windows in standalone handlePipItUpWindowOpen without attachPipItUpWindowHooks', () => {
+      const pipDetails = { url: 'about:blank', frameName: 'pip-it-up-standalone', features: 'popup=yes,pipitup=true' };
+
+      // Standalone default leaves show unset (Electron default true)
+      const standalone = handlePipItUpWindowOpen(pipDetails);
+      expect(standalone?.action).toBe('allow');
+      expect(standalone?.overrideBrowserWindowOptions?.show).toBeUndefined();
+
+      // Explicit deferShow: true sets show: false for composable usage paired with attachPipItUpWindowHooks
+      const composed = handlePipItUpWindowOpen(pipDetails, { deferShow: true });
+      expect(composed?.overrideBrowserWindowOptions?.show).toBe(false);
+
+      // Explicit deferShow: false in registerPipItUpWindowHandler skips show: false and showInactive()
+      let handler: any = null;
+      const listeners: Record<string, (...a: any[]) => void> = {};
+      const wc = {
+        setWindowOpenHandler: vi.fn((fn) => { handler = fn; }),
+        on: vi.fn((evt: string, fn: (...a: any[]) => void) => { listeners[evt] = fn; }),
+      };
+      registerPipItUpWindowHandler(wc, { deferShow: false });
+      expect(handler(pipDetails).overrideBrowserWindowOptions.show).toBeUndefined();
+
+      const child = {
+        setVisibleOnAllWorkspaces: vi.fn(),
+        setAlwaysOnTop: vi.fn(),
+        showInactive: vi.fn(),
+      };
+      listeners['did-create-window'](child, pipDetails);
+      expect(child.showInactive).not.toHaveBeenCalled();
     });
   });
 });

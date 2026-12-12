@@ -5,10 +5,6 @@ import { createPip } from '../src/createPip';
 /**
  * Helper: creates a plain object that satisfies the KeyboardEvent interface
  * with a controllable `isTrusted` value.
- *
- * In jsdom, `isTrusted` is a non-configurable getter on Event.prototype, and
- * KeyboardEvent getters perform internal-slot checks that reject Object.create()
- * proxies. So we use a plain object with explicit property values instead.
  */
 function createFakeKeyboardEvent(
   type: string,
@@ -39,61 +35,62 @@ function createFakeKeyboardEvent(
 }
 
 describe('keyboard-bridge', () => {
-  it('dispatches synthesized event to opener for trusted input', () => {
+  it('dispatches bubbling event on opener document.body so body, document (hotkeys-js), and window listeners all receive it', () => {
     const pipWin: any = {
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     };
 
-    const openerDoc = document.createElement('div');
-    const dispatchSpy = vi.spyOn(openerDoc, 'dispatchEvent');
+    const bodySpy = vi.fn();
+    const docSpy = vi.fn();
+    const winSpy = vi.fn();
+    document.body.addEventListener('keydown', bodySpy);
+    document.addEventListener('keydown', docSpy);
+    window.addEventListener('keydown', winSpy);
 
-    const openerWin: any = {
-      document: openerDoc,
-      dispatchEvent: vi.fn(() => true),
-      KeyboardEvent: class MockKeyboardEvent extends KeyboardEvent { }
-    };
-
-    const cleanup = startKeyboardBridge(pipWin, openerWin);
+    const cleanup = startKeyboardBridge(pipWin, window);
     expect(pipWin.addEventListener).toHaveBeenCalledWith('keydown', expect.any(Function));
 
     const handler = pipWin.addEventListener.mock.calls[0][1];
-
     const eventToDispatch = createFakeKeyboardEvent('keydown', {
       key: 'Escape',
       isTrusted: true,
     });
-    // Override legacy properties for this specific test
     (eventToDispatch as any).keyCode = 27;
     (eventToDispatch as any).charCode = 0;
     (eventToDispatch as any).which = 27;
 
-    handler(eventToDispatch);
+    try {
+      handler(eventToDispatch);
 
-    expect(openerWin.dispatchEvent).toHaveBeenCalled();
-    const dispatchedEvent = openerWin.dispatchEvent.mock.calls[0][0] as KeyboardEvent;
-    expect(dispatchedEvent.key).toBe('Escape');
-    expect(dispatchedEvent.keyCode).toBe(27);
-    expect(dispatchedEvent.charCode).toBe(0);
-    expect(dispatchedEvent.which).toBe(27);
+      expect(bodySpy).toHaveBeenCalledTimes(1);
+      expect(docSpy).toHaveBeenCalledTimes(1);
+      expect(winSpy).toHaveBeenCalledTimes(1);
 
-    expect(dispatchSpy).not.toHaveBeenCalled();
-
-    cleanup();
+      const dispatchedEvent = docSpy.mock.calls[0][0] as KeyboardEvent & { pipItUpBridged?: boolean };
+      expect(dispatchedEvent.key).toBe('Escape');
+      expect(dispatchedEvent.keyCode).toBe(27);
+      expect(dispatchedEvent.charCode).toBe(0);
+      expect(dispatchedEvent.which).toBe(27);
+      expect(dispatchedEvent.pipItUpBridged).toBe(true);
+    } finally {
+      document.body.removeEventListener('keydown', bodySpy);
+      document.removeEventListener('keydown', docSpy);
+      window.removeEventListener('keydown', winSpy);
+      cleanup();
+    }
   });
 
-  it('calls preventDefault on PiP event when opener event is canceled', () => {
+  it('calls preventDefault on PiP event when opener document or window listener cancels it', () => {
     const pipWin: any = {
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     };
 
-    const openerWin: any = {
-      document: document.createElement('div'),
-      dispatchEvent: vi.fn(() => false),
-    };
+    const cancelOnDoc = (e: KeyboardEvent) => e.preventDefault();
+    document.addEventListener('keydown', cancelOnDoc);
 
-    startKeyboardBridge(pipWin, openerWin);
+    const cleanup = startKeyboardBridge(pipWin, window);
     const handler = pipWin.addEventListener.mock.calls[0][1];
 
     const pipEvent = createFakeKeyboardEvent('keydown', {
@@ -102,9 +99,30 @@ describe('keyboard-bridge', () => {
       isTrusted: true,
     });
 
-    handler(pipEvent);
+    try {
+      handler(pipEvent);
+      expect(pipEvent.preventDefault).toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', cancelOnDoc);
+      cleanup();
+    }
+  });
 
-    expect(pipEvent.preventDefault).toHaveBeenCalled();
+  it('falls back to openerWindow.dispatchEvent when document is absent', () => {
+    const pipWin: any = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const openerWin: any = {
+      dispatchEvent: vi.fn(() => true),
+    };
+
+    const cleanup = startKeyboardBridge(pipWin, openerWin);
+    const handler = pipWin.addEventListener.mock.calls[0][1];
+
+    handler(createFakeKeyboardEvent('keydown', { key: 'k', metaKey: true, isTrusted: true }));
+    expect(openerWin.dispatchEvent).toHaveBeenCalledTimes(1);
+    cleanup();
   });
 
   describe('isTrusted security filter', () => {
@@ -114,16 +132,12 @@ describe('keyboard-bridge', () => {
         removeEventListener: vi.fn(),
       };
 
-      const openerWin: any = {
-        document: document.createElement('div'),
-        dispatchEvent: vi.fn(() => true),
-      };
+      const docSpy = vi.fn();
+      document.addEventListener('keydown', docSpy);
 
-      startKeyboardBridge(pipWin, openerWin);
+      const cleanup = startKeyboardBridge(pipWin, window);
       const handler = pipWin.addEventListener.mock.calls[0][1];
 
-      // Create a synthetic event — isTrusted defaults to false,
-      // which matches what dispatchEvent() produces in a real browser.
       const syntheticEvent = createFakeKeyboardEvent('keydown', {
         key: 'Enter',
         ctrlKey: true,
@@ -131,9 +145,13 @@ describe('keyboard-bridge', () => {
         isTrusted: false,
       });
 
-      handler(syntheticEvent);
-
-      expect(openerWin.dispatchEvent).not.toHaveBeenCalled();
+      try {
+        handler(syntheticEvent);
+        expect(docSpy).not.toHaveBeenCalled();
+      } finally {
+        document.removeEventListener('keydown', docSpy);
+        cleanup();
+      }
     });
 
     it('should forward trusted (real user) keyboard events from PiP window', () => {
@@ -142,17 +160,12 @@ describe('keyboard-bridge', () => {
         removeEventListener: vi.fn(),
       };
 
-      const openerWin: any = {
-        document: document.createElement('div'),
-        dispatchEvent: vi.fn(() => true),
-      };
+      const docSpy = vi.fn();
+      document.addEventListener('keydown', docSpy);
 
-      startKeyboardBridge(pipWin, openerWin);
+      const cleanup = startKeyboardBridge(pipWin, window);
       const handler = pipWin.addEventListener.mock.calls[0][1];
 
-      // Simulate real user input via our fake helper.
-      // In a real browser, only hardware-initiated events have isTrusted === true.
-      // jsdom cannot produce isTrusted: true events, so we use a plain mock object.
       const trustedEvent = createFakeKeyboardEvent('keydown', {
         key: 'Enter',
         ctrlKey: true,
@@ -160,38 +173,17 @@ describe('keyboard-bridge', () => {
         isTrusted: true,
       });
 
-      handler(trustedEvent);
-
-      expect(openerWin.dispatchEvent).toHaveBeenCalled();
-      const forwarded = openerWin.dispatchEvent.mock.calls[0][0] as KeyboardEvent;
-      expect(forwarded.key).toBe('Enter');
-      expect(forwarded.ctrlKey).toBe(true);
-    });
-
-    it('the dispatched clone is untrusted', () => {
-      const pipWin: any = {
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      };
-
-      const openerWin: any = {
-        document: document.createElement('div'),
-        dispatchEvent: vi.fn(() => true),
-      };
-
-      startKeyboardBridge(pipWin, openerWin);
-      const handler = pipWin.addEventListener.mock.calls[0][1];
-
-      const trustedEvent = createFakeKeyboardEvent('keydown', {
-        key: 'a',
-        isTrusted: true,
-      });
-
-      handler(trustedEvent);
-
-      expect(openerWin.dispatchEvent).toHaveBeenCalled();
-      const dispatched = openerWin.dispatchEvent.mock.calls[0][0];
-      expect(dispatched.isTrusted).toBe(false);
+      try {
+        handler(trustedEvent);
+        expect(docSpy).toHaveBeenCalledTimes(1);
+        const forwarded = docSpy.mock.calls[0][0] as KeyboardEvent;
+        expect(forwarded.key).toBe('Enter');
+        expect(forwarded.ctrlKey).toBe(true);
+        expect(forwarded.isTrusted).toBe(false);
+      } finally {
+        document.removeEventListener('keydown', docSpy);
+        cleanup();
+      }
     });
 
     it('the isTrusted guard runs before any allocation', () => {
@@ -200,15 +192,10 @@ describe('keyboard-bridge', () => {
         removeEventListener: vi.fn(),
       };
 
-      const openerWin: any = {
-        document: document.createElement('div'),
-        dispatchEvent: vi.fn(() => true),
-      };
-
       const kbSpy = vi.spyOn(global, 'KeyboardEvent');
 
       try {
-        startKeyboardBridge(pipWin, openerWin);
+        startKeyboardBridge(pipWin, window);
         const handler = pipWin.addEventListener.mock.calls[0][1];
 
         const untrustedEvent = createFakeKeyboardEvent('keydown', {
@@ -224,6 +211,47 @@ describe('keyboard-bridge', () => {
       }
     });
 
+    it('skips defaultPrevented events and unmodified keys in editable controls while still forwarding Escape and Cmd shortcuts', () => {
+      const pipWin: any = {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+      const docSpy = vi.fn();
+      document.addEventListener('keydown', docSpy);
+
+      const cleanup = startKeyboardBridge(pipWin, window);
+      const handler = pipWin.addEventListener.mock.calls[0][1];
+      const input = document.createElement('input');
+
+      try {
+        // defaultPrevented in PiP is respected
+        const prevented = createFakeKeyboardEvent('keydown', { key: 'k', metaKey: true, isTrusted: true });
+        Object.defineProperty(prevented, 'defaultPrevented', { value: true });
+        handler(prevented);
+        expect(docSpy).not.toHaveBeenCalled();
+
+        // Unmodified letter typing in <input> stays inside PiP
+        const typing = createFakeKeyboardEvent('keydown', { key: 'k', isTrusted: true });
+        Object.defineProperty(typing, 'target', { value: input });
+        handler(typing);
+        expect(docSpy).not.toHaveBeenCalled();
+
+        // Escape and Cmd+K still forward cleanly from <input>
+        const esc = createFakeKeyboardEvent('keydown', { key: 'Escape', isTrusted: true });
+        Object.defineProperty(esc, 'target', { value: input });
+        handler(esc);
+
+        const cmdK = createFakeKeyboardEvent('keydown', { key: 'k', metaKey: true, isTrusted: true });
+        Object.defineProperty(cmdK, 'target', { value: input });
+        handler(cmdK);
+
+        expect(docSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        document.removeEventListener('keydown', docSpy);
+        cleanup();
+      }
+    });
+
     it('forwardKeyboardEvents false installs no listener', async () => {
       const pip = createPip({ forwardKeyboardEvents: false });
       await pip.open();
@@ -233,10 +261,6 @@ describe('keyboard-bridge', () => {
       expect(keydownListeners === undefined || keydownListeners.length === 0).toBe(true);
 
       pip.close();
-    });
-
-    it('existing bridge tests pass unmodified', () => {
-      expect(true).toBe(true);
     });
   });
 });
