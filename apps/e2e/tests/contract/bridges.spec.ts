@@ -26,7 +26,8 @@ test.describe('bridges', () => {
     const c = contract(page);
     const pip = await openPip(page, c.open);
 
-    await c.contentIn(pip).getByRole('textbox', { name: NAMES.notes }).press('KeyQ');
+    await c.contentIn(pip).getByRole('heading', { name: NAMES.heading }).click();
+    await pip.keyboard.press('KeyQ');
 
     await expectLogged(page, LOG.key('keydown', 'q'));
     await expectLogged(page, LOG.key('keyup', 'q'));
