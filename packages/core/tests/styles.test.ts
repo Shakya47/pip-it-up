@@ -557,6 +557,9 @@ describe('styles', () => {
       const cssConnectedFont = { family: 'Inter', cssConnected: true } as unknown as FontFace;
       const liveOpenerFont = { family: 'tldraw_serif' } as unknown as FontFace;
       const pipOnlyFont = { family: 'tldraw_mono' } as unknown as FontFace;
+      // The PiP window's own copy of the opener's `@font-face`: while the window closes, Chrome
+      // no longer reports it as CSS-connected, so add() would accept it.
+      const closingCssFont = { family: 'Inter' } as unknown as FontFace;
 
       // Seed openerFonts bypassing throw for cssConnectedFont
       Set.prototype.add.call(openerFonts, programmaticFont);
@@ -591,8 +594,12 @@ describe('styles', () => {
 
         // Font loaded while inside PiP mirrors back to opener on teardown
         pipFonts.add(pipOnlyFont);
+        pipFonts.add(closingCssFont);
         stop();
         expect(openerFonts.has(pipOnlyFont)).toBe(true);
+
+        // ...but a font the opener already has is not added a second time
+        expect(openerFonts.has(closingCssFont)).toBe(false);
 
         // Hook cleanly uninstalled after stop()
         const afterCloseFont = { family: 'after_close' } as unknown as FontFace;

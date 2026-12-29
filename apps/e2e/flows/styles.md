@@ -15,6 +15,7 @@ Last run: 2026-09-27 · matrix (chrome, firefox, webkit; msedge is CI-only)
 | ST4 | `copyStyles=once`: open, then toggle theme and add a style | The PiP window keeps the colors and attributes it opened with: green, no underline, no `theme-dark` | all | docpip | pass 2026-09-29 · next-chrome next-firefox react-chrome react-firefox vanilla-chrome vanilla-firefox |
 | ST5 | Playground Tailwind demo: open | Computed styles of the demo's elements match the page (Tailwind parity) | playground | docpip | todo |
 | ST6 | A strict CSP + Trusted Types page (docs/csp-and-trusted-types.md): open, sync a style, close | Zero `securitypolicyviolation` events in either document | all | docpip | todo (needs a CSP route in the targets) |
+| ST7 | A page with a web font (`@font-face`): open, then close the PiP window | The page still has one working font face, not a second broken one that hides the text | all | docpip | pass 2026-12-29 · chrome targets |
 
 ## Notes
 

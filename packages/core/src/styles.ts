@@ -50,11 +50,18 @@ function uninstallFontHookIfIdle(): void {
   wrappedFontFaceSetAdd = null;
 }
 
+const describeFont = (face: FontFace): string =>
+  [face.family, face.weight, face.style, face.stretch, face.unicodeRange].join('|');
+
 /**
  * Copies programmatically loaded `FontFace` entries (`document.fonts.add(new FontFace(...))`)
  * from `sourceDoc.fonts` into `targetDoc.fonts`. CSS-connected `@font-face` entries are
  * already replicated via stylesheet cloning and throw `InvalidModificationError` on `add()`,
  * which is safely ignored.
+ *
+ * Fonts the target already has are skipped. While a PiP window closes, Chrome no longer treats
+ * its `@font-face` copies as CSS-connected, so `add()` succeeds and puts a dead duplicate in the
+ * opener that wins over the working font and makes its text invisible.
  */
 const syncDocumentFonts = (sourceDoc: Document, targetDoc: Document): void => {
   const sourceFonts = sourceDoc?.fonts;
@@ -62,7 +69,9 @@ const syncDocumentFonts = (sourceDoc: Document, targetDoc: Document): void => {
   if (!sourceFonts || !targetFonts || sourceFonts === targetFonts) return;
   if (typeof targetFonts.add !== 'function') return;
   try {
+    const existing = new Set(Array.from(targetFonts, describeFont));
     for (const face of Array.from(sourceFonts)) {
+      if (existing.has(describeFont(face))) continue;
       try {
         targetFonts.add(face);
       } catch {
