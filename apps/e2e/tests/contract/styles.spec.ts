@@ -10,6 +10,9 @@ import { contract, NAMES, routeFor } from '../../lib/contract';
 
 const GREEN = 'rgb(0, 102, 51)';
 const RED = 'rgb(200, 30, 30)';
+/** A minimal TrueType font: every ASCII character is a box. */
+const FONT_BASE64 =
+  'AAEAAAAKAIAAAwAgT1MvMkUARNYAAAEoAAAAYGNtYXAAXwG8AAABkAAAAPBnbHlmG9gb1gAAAogAAAA0aGVhZC+9mBoAAACsAAAANmhoZWEFFgFgAAAA5AAAACRobXR4AiYAMgAAAYgAAAAGbG9jYQAaAA0AAAKAAAAABm1heHAABAAGAAABCAAAACBuYW1lAJlcyAAAArwAAAA8cG9zdAADAAAAAAL4AAAAIAABAAAAAQAAc8HnU18PPPUAAwPoAAAAAOdZqj8AAAAA51mqPwAyAAABwgK8AAAAAwACAAAAAAAAAAEAAAMg/zgAAAH0ADIAMgHCAAEAAAAAAAAAAAAAAAAAAAABAAEAAAACAAQAAQAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwH0AZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAPz8/PwAAACEAfgMgAAAAAAMgAMgAAAAAAAAAAAAAAAAAAAAgAAAB9AAyADIAAAAAAAIAAAADAAAAFAADAAEAAAAUAAQA3AAAAAQABAABAAAAfv//AAAAIf//AAAAAQAEAAAAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQAAAA0AGgAAAAEAMgAAAcICvAADAAAzESERMgGQArz9RAAAAQAyAAABwgK8AAMAADMRIREyAZACvP1EAAAAAAQANgABAAAAAAABAAEAAAABAAAAAAACAAEAAQADAAEECQABAAIAAgADAAEECQACAAIABFRSAFQAUgADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const color = (l: Locator) => l.evaluate((el) => getComputedStyle(el).color);
 const decoration = (l: Locator) => l.evaluate((el) => getComputedStyle(el).textDecorationLine);
 
@@ -68,5 +71,24 @@ test.describe('styles', () => {
     expect(await color(heading)).toBe(GREEN);
     expect(await decoration(heading)).toBe('none');
     await expect(pip.locator('html')).not.toHaveClass(/theme-dark/);
+  });
+
+  test('ST7 closing the PiP window leaves the page\'s @font-face fonts working @docpip', async ({ page }) => {
+    await page.goto(routeFor('styles'));
+    await page.addStyleTag({
+      content: `@font-face { font-family: 'ST7 Font'; src: url(data:font/ttf;base64,${FONT_BASE64}); } .contract-heading { font-family: 'ST7 Font'; }`,
+    });
+    const faces = (p = page) =>
+      p.evaluate(() => [...document.fonts].filter((f) => f.family.includes('ST7 Font')).map((f) => f.status));
+    await expect.poll(() => faces()).toEqual(['loaded']);
+
+    const c = contract(page);
+    const pip = await openPip(page, c.open);
+    await expect.poll(() => faces(pip)).toEqual(['loaded']);
+    await pip.close();
+    await expect(c.content.getByRole('heading', { name: NAMES.heading })).toBeVisible();
+
+    // A second, broken face for the same family would win and make the text invisible.
+    expect(await faces()).toEqual(['loaded']);
   });
 });
