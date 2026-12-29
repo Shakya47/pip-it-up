@@ -1,5 +1,11 @@
 # @pip-it-up/core
 
+## 0.4.1
+
+### Patch Changes
+
+- 43eed11: Fix page text turning invisible after a PiP window closes on pages that use `@font-face` web fonts
+
 ## 0.4.0
 
 ### Minor Changes
